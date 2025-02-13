@@ -1,0 +1,1324 @@
+import React, { useState, useCallback, useRef, useEffect, useContext, useImperativeHandle, forwardRef } from 'react';
+import styled from '@emotion/styled';
+import TextEditor, { EditorContext } from './components/TextEditor.tsx';
+import OpenAI from 'openai';
+
+const AppContainer = styled.div`
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background-color: #f8f9fa;
+`;
+
+const Header = styled.header`
+  background-color: #ffffff;
+  padding: 0.5rem;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: relative;
+  z-index: 2;
+`;
+
+const HeaderTitle = styled.h1`
+  margin: 0;
+  margin-right: 1rem;
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 700;
+  font-size: 1.5rem;
+  letter-spacing: -0.5px;
+  background: linear-gradient(120deg, #2196F3, #1565C0);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  text-shadow: 0px 2px 4px rgba(33, 150, 243, 0.1);
+`;
+
+const ResizeHandle = styled.div`
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+  background-color: transparent;
+  transition: background-color 0.2s;
+  position: absolute;
+  top: 0;
+  z-index: 3;
+
+  &:hover {
+    background-color: rgba(33, 150, 243, 0.2);
+  }
+
+  &:active {
+    background-color: rgba(33, 150, 243, 0.4);
+  }
+`;
+
+const MainContent = styled.div<{ isPanelOpen: boolean; isSourcesOpen: boolean }>`
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+`;
+
+const EditorContainer = styled.main`
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  padding: 2rem;
+  overflow-y: scroll;
+  position: relative;
+  -ms-overflow-style: none;  /* IE and Edge */
+  scrollbar-width: none;  /* Firefox */
+  
+  &::-webkit-scrollbar {
+    display: none;  /* Chrome, Safari and Opera */
+  }
+
+  &::before,
+  &::after {
+    content: '';
+    position: fixed;
+    width: 3px;
+    top: 64px; /* Match header height */
+    bottom: 0;
+    background: linear-gradient(to bottom, #2196F3, #1565C0);
+    opacity: 0;
+    transition: opacity 0.2s ease;
+    pointer-events: none;
+  }
+
+  &::before {
+    left: 0;
+    transform-origin: left;
+  }
+
+  &::after {
+    right: 0;
+    transform-origin: right;
+  }
+
+  &:not([data-scroll='top']) {
+    &::before, &::after {
+      opacity: 0.15;
+    }
+  }
+`;
+
+const EditorWrapper = styled.div`
+  width: 100%;
+  max-width: 800px;
+  min-height: 1100px;
+  background-color: white;
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+  border-radius: 4px;
+  padding: 40px;
+  margin-bottom: 2rem;
+  position: relative;
+`;
+
+const SidePanel = styled.div<{ isOpen: boolean; width: number; isResizing: boolean }>`
+  width: ${props => props.isOpen ? `${props.width}px` : '0'};
+  background-color: #ffffff;
+  border-left: ${props => props.isOpen ? '1px solid #e0e0e0' : 'none'};
+  overflow-y: auto;
+  position: relative;
+  z-index: 1;
+  padding: ${props => props.isOpen ? '1rem' : '0'};
+  transition: ${props => props.isOpen && props.isResizing ? 'none' : 'all 0.5s cubic-bezier(0.4, 0, 0.2, 1)'};
+  
+  &::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 6px;
+    background: linear-gradient(90deg, #2196F3, #1565C0, #2196F3);
+    opacity: ${props => props.isOpen ? 1 : 0};
+    transition: opacity 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+    cursor: pointer;
+  }
+
+  &::after {
+    content: '>';
+    position: absolute;
+    top: -3px;
+    left: 4px;
+    color: white;
+    font-size: 12px;
+    font-weight: bold;
+    opacity: ${props => props.isOpen ? 1 : 0};
+    transform: rotate(90deg);
+    transition: opacity 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+    pointer-events: none;
+    z-index: 2;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  }
+  
+  &::-webkit-scrollbar {
+    width: 8px;
+    background: transparent;
+  }
+  
+  &::-webkit-scrollbar-thumb {
+    background-color: rgba(0, 0, 0, 0.2);
+    border-radius: 4px;
+  }
+  
+  &:not(:hover)::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+  
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  
+  &:hover {
+    scrollbar-color: rgba(0, 0, 0, 0.2) transparent;
+  }
+`;
+
+const SourcesPanel = styled.div<{ isOpen: boolean; width: number; isResizing: boolean }>`
+  width: ${props => props.isOpen ? `${props.width}px` : '0'};
+  background-color: #ffffff;
+  border-right: ${props => props.isOpen ? '1px solid #e0e0e0' : 'none'};
+  overflow-y: auto;
+  position: relative;
+  z-index: 1;
+  padding: ${props => props.isOpen ? '0' : '0'};
+  transition: ${props => props.isOpen && props.isResizing ? 'none' : 'all 0.5s cubic-bezier(0.4, 0, 0.2, 1)'};
+  display: flex;
+  flex-direction: column;
+  
+  &::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 6px;
+    background: linear-gradient(90deg, #2196F3, #1565C0, #2196F3);
+    opacity: ${props => props.isOpen ? 1 : 0};
+    transition: opacity 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+    cursor: pointer;
+  }
+
+  &::after {
+    content: '>';
+    position: absolute;
+    top: -3px;
+    left: 4px;
+    color: white;
+    font-size: 12px;
+    font-weight: bold;
+    opacity: ${props => props.isOpen ? 1 : 0};
+    transform: rotate(90deg);
+    transition: opacity 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+    pointer-events: none;
+    z-index: 2;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  }
+  
+  &::-webkit-scrollbar {
+    width: 8px;
+    background: transparent;
+  }
+  
+  &::-webkit-scrollbar-thumb {
+    background-color: #D1D1D1;
+    border-radius: 4px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background-color: #F5F5F5;
+  }
+`;
+
+const ChatContainer = styled.div`
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background-color: #FFFFFF;
+  color: #2C2C2C;
+
+  &[data-has-messages="false"] {
+    flex-direction: column-reverse;
+  }
+`;
+
+const ChatMessages = styled.div`
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-size: 14px;
+
+  &::-webkit-scrollbar {
+    width: 8px;
+    background: transparent;
+  }
+  
+  &::-webkit-scrollbar-thumb {
+    background-color: #D1D1D1;
+    border-radius: 4px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background-color: #F5F5F5;
+  }
+`;
+
+interface MessageContainerProps {
+  isUser: boolean;
+}
+
+interface MessageProps {
+  isUser: boolean;
+}
+
+const MessageContainer = styled.div<MessageContainerProps>`
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin-bottom: 0.5rem;
+`;
+
+const Message = styled.div<MessageProps>`
+  padding: 0.8rem 1rem;
+  background-color: ${props => props.isUser ? '#F8F9FA' : 'transparent'};
+  border-radius: 4px;
+  color: #2C2C2C;
+  line-height: 1.5;
+  border: ${props => props.isUser ? '1px solid #E5E5E5' : 'none'};
+  white-space: pre-wrap;
+  margin-bottom: -4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+`;
+
+const MessageActions = styled.div`
+  display: flex;
+  justify-content: flex-start;
+  gap: 0.5rem;
+  margin-top: 0;
+  opacity: 0.8;
+  padding: 4px 8px;
+  
+  &:hover {
+    opacity: 1;
+  }
+`;
+
+const ActionButton = styled.button`
+  background: none;
+  border: none;
+  color: #2196F3;
+  font-size: 12px;
+  padding: 2px 4px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  transition: color 0.2s ease;
+  font-weight: 500;
+
+  &:hover {
+    color: #1565C0;
+  }
+
+  &:focus {
+    outline: none;
+  }
+
+  &:not(:last-child)::after {
+    content: "•";
+    margin-left: 0.5rem;
+    margin-right: 0.5rem;
+    color: #E5E5E5;
+    font-weight: normal;
+  }
+`;
+
+const ChatInputContainer = styled.div<{ hasMessages: boolean }>`
+  padding: 0.5rem;
+  background-color: #FFFFFF;
+  border-top: ${props => props.hasMessages ? '1px solid #E5E5E5' : 'none'};
+  border-bottom: ${props => !props.hasMessages ? '1px solid #E5E5E5' : 'none'};
+`;
+
+const ChatInputWrapper = styled.div`
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+`;
+
+const ChatInput = styled.textarea`
+  width: 100%;
+  padding: 0.8rem 1rem;
+  border: 1px solid #E5E5E5;
+  border-radius: 4px;
+  resize: none;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  min-height: 60px;
+  max-height: 150px;
+  overflow-y: auto;
+  background-color: #FFFFFF;
+  color: #2C2C2C;
+  className: ChatInput;
+
+  &:focus {
+    outline: none;
+    border-color: #2196F3;
+  }
+
+  &::placeholder {
+    color: #757575;
+  }
+`;
+
+const DocumentHeader = styled.div`
+  padding: 1rem;
+  border-bottom: 1px solid #E5E5E5;
+  background-color: #FFFFFF;
+`;
+
+const SearchInput = styled.input`
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid #E5E5E5;
+  border-radius: 4px;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.2s ease;
+
+  &:focus {
+    border-color: #2196F3;
+  }
+
+  &::placeholder {
+    color: #757575;
+  }
+`;
+
+const DocumentList = styled.div`
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+`;
+
+const UploadZone = styled.div<{ isDragging: boolean }>`
+  border: 2px dashed ${props => props.isDragging ? '#2196F3' : '#E5E5E5'};
+  border-radius: 4px;
+  padding: 1.5rem;
+  margin: 1rem;
+  text-align: center;
+  transition: all 0.2s ease;
+  background-color: ${props => props.isDragging ? 'rgba(33, 150, 243, 0.05)' : '#FFFFFF'};
+  cursor: pointer;
+
+  &:hover {
+    border-color: #2196F3;
+    background-color: rgba(33, 150, 243, 0.05);
+  }
+`;
+
+const UploadText = styled.p`
+  color: #757575;
+  font-size: 14px;
+  margin: 0.5rem 0;
+`;
+
+const DocumentItem = styled.div`
+  padding: 0.75rem;
+  border: 1px solid #E5E5E5;
+  border-radius: 4px;
+  margin-bottom: 0.5rem;
+  background-color: #FFFFFF;
+  cursor: pointer;
+  transition: all 0.2s ease;
+
+  &:hover {
+    border-color: #2196F3;
+    background-color: rgba(33, 150, 243, 0.05);
+  }
+`;
+
+const DocumentName = styled.p`
+  font-size: 14px;
+  color: #2C2C2C;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+`;
+
+const DocumentInfo = styled.p`
+  font-size: 12px;
+  color: #757575;
+  margin: 0.25rem 0 0 0;
+`;
+
+const FileViewerContainer = styled.div`
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+`;
+
+const FileHeader = styled.div`
+  padding: 0.75rem 1rem;
+  background-color: #F8F9FA;
+  border-bottom: 1px solid #E5E5E5;
+  font-weight: 500;
+  color: #2C2C2C;
+  font-size: 14px;
+`;
+
+const FileList = styled.div`
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.5rem;
+
+  &::-webkit-scrollbar {
+    width: 8px;
+    background: transparent;
+  }
+  
+  &::-webkit-scrollbar-thumb {
+    background-color: #D1D1D1;
+    border-radius: 4px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background-color: #F5F5F5;
+  }
+`;
+
+const FileItem = styled.div`
+  padding: 0.5rem;
+  border-radius: 4px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  transition: background-color 0.2s ease;
+
+  &:hover {
+    background-color: rgba(33, 150, 243, 0.05);
+  }
+`;
+
+const FileIcon = styled.div`
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #757575;
+  font-size: 16px;
+`;
+
+const FileName = styled.span`
+  font-size: 13px;
+  color: #2C2C2C;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+`;
+
+const UploadContainer = styled.div`
+  border-top: 1px solid #E5E5E5;
+  background-color: #FFFFFF;
+`;
+
+const BUTTON_BASE_WIDTH = 180;
+const PANEL_ANIMATION_DURATION = 500; // 500ms to match our panel transition
+
+const SourcesToggleTab = styled.button<{ isOpen: boolean; width: number }>`
+  position: absolute;
+  left: 0;
+  top: 100%;
+  background: linear-gradient(120deg, #2196F3, #1565C0);
+  color: ${props => props.isOpen ? 'transparent' : 'white'};
+  border: none;
+  border-radius: ${props => props.isOpen ? '0' : '0 0 12px 0'};
+  padding: ${props => props.isOpen ? '0' : '6px 24px'};
+  width: ${props => props.isOpen ? `${props.width}px` : `${BUTTON_BASE_WIDTH}px`};
+  height: ${props => props.isOpen ? '6px' : '32px'};
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: -0.3px;
+  cursor: pointer;
+  z-index: 10;
+  box-shadow: ${props => props.isOpen ? 'none' : '0 2px 4px rgba(33, 150, 243, 0.2)'};
+  transform-origin: top left;
+  transition: all 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow: hidden;
+
+  &:hover {
+    background: linear-gradient(120deg, #1E88E5, #0D47A1);
+    transform: ${props => props.isOpen ? 'none' : 'translateY(-1px)'};
+  }
+`;
+
+const AIToggleTab = styled.button<{ isOpen: boolean; width: number }>`
+  position: absolute;
+  right: 0;
+  top: 100%;
+  background: linear-gradient(300deg, #2196F3, #1565C0);
+  color: ${props => props.isOpen ? 'transparent' : 'white'};
+  border: none;
+  border-radius: ${props => props.isOpen ? '0' : '0 0 0 12px'};
+  padding: ${props => props.isOpen ? '0' : '6px 24px'};
+  width: ${props => props.isOpen ? `${props.width}px` : `${BUTTON_BASE_WIDTH}px`};
+  height: ${props => props.isOpen ? '6px' : '32px'};
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: -0.3px;
+  cursor: pointer;
+  z-index: 10;
+  box-shadow: ${props => props.isOpen ? 'none' : '0 2px 4px rgba(33, 150, 243, 0.2)'};
+  transform-origin: top right;
+  transition: all 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow: hidden;
+
+  &:hover {
+    background: linear-gradient(300deg, #1E88E5, #0D47A1);
+    transform: ${props => props.isOpen ? 'none' : 'translateY(-1px)'};
+  }
+`;
+
+const AttachedFilesList = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 0 4px 0;
+  border-bottom: ${props => props.children ? '1px solid #E5E5E5' : 'none'};
+`;
+
+const AttachedFile = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background-color: #F8F9FA;
+  border: 1px solid #E5E5E5;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+  max-width: 200px;
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+`;
+
+interface Document {
+  id: string;
+  name: string;
+  size: string;
+  lastModified: string;
+  content?: string;
+  type?: string;
+}
+
+interface ChatMessage {
+  id: number;
+  text: string;
+  isUser: boolean;
+  timestamp?: Date;
+  isLoading?: boolean;
+  attachments?: Array<{
+    name: string;
+    content: string;
+    type: string;
+  }>;
+}
+
+interface ChatInterfaceProps {
+  messages: ChatMessage[];
+  setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
+  initialInputValue?: string;
+  autoFocus?: boolean;
+}
+
+const ChatInterface = forwardRef<
+  { addFilesToMessage: (files: Array<{ name: string; content: string; type: string }>) => void },
+  ChatInterfaceProps
+>(({ messages, setMessages, initialInputValue = '', autoFocus = false }, ref) => {
+  const [inputValue, setInputValue] = useState(initialInputValue);
+  const [isTyping, setIsTyping] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editingText, setEditingText] = useState('');
+  const [inputHistory, setInputHistory] = useState<string[]>([]);
+  const [currentHistoryIndex, setCurrentHistoryIndex] = useState(-1);
+  const [attachedFiles, setAttachedFiles] = useState<Array<{
+    name: string;
+    content: string;
+    type: string;
+  }>>([]);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const openai = useRef<OpenAI>();
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
+  const editorContext = useContext(EditorContext);
+
+  // Reset input value when initialInputValue changes
+  useEffect(() => {
+    setInputValue(initialInputValue);
+  }, [initialInputValue]);
+
+  const addFilesToMessage = useCallback((files: Array<{ name: string; content: string; type: string }>) => {
+    setAttachedFiles(prev => [...prev, ...files]);
+  }, []);
+
+  useImperativeHandle(ref, () => ({
+    addFilesToMessage
+  }), [addFilesToMessage]);
+
+  useEffect(() => {
+    if (autoFocus && chatInputRef.current) {
+      chatInputRef.current.focus();
+    }
+  }, [autoFocus]);
+
+  useEffect(() => {
+    // Initialize OpenAI client
+    const apiKey = process.env.REACT_APP_OPENAI_API_KEY;
+    console.log('API Key available:', !!apiKey);
+    
+    if (apiKey) {
+      try {
+        openai.current = new OpenAI({
+          apiKey: apiKey,
+          dangerouslyAllowBrowser: true
+        });
+        console.log('OpenAI client initialized successfully');
+      } catch (error) {
+        console.error('Error initializing OpenAI client:', error);
+      }
+    } else {
+      console.error('OpenAI API key not found in environment variables');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (initialInputValue) {
+      setInputValue(initialInputValue);
+      // Ensure the chat input is focused and cursor is at the end
+      requestAnimationFrame(() => {
+        if (chatInputRef.current) {
+          chatInputRef.current.focus();
+          chatInputRef.current.setSelectionRange(initialInputValue.length, initialInputValue.length);
+        }
+      });
+    }
+  }, [initialInputValue]);
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages]);
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) {
+      e.preventDefault();
+    }
+    
+    const trimmedInput = inputValue.trim();
+    if ((!trimmedInput && attachedFiles.length === 0) || isTyping) return;
+    
+    if (!openai.current) {
+      console.error('OpenAI client not initialized');
+      return;
+    }
+
+    const userMessage: ChatMessage = {
+      id: messages.length + 1,
+      text: trimmedInput,
+      isUser: true,
+      timestamp: new Date(),
+      attachments: attachedFiles
+    };
+    
+    setMessages(prev => [...prev, userMessage]);
+    setInputValue('');
+    setAttachedFiles([]);
+    setIsTyping(true);
+
+    try {
+      console.log('Sending request to OpenAI...');
+      
+      // Prepare the message content including file attachments
+      let messageContent = trimmedInput;
+      if (attachedFiles.length > 0) {
+        messageContent += '\n\nAttached files:\n' + 
+          attachedFiles.map(file => `${file.name}:\n${file.content}`).join('\n\n');
+      }
+
+      const completion = await openai.current.chat.completions.create({
+        messages: [
+          { role: 'system', content: 'You are a skilled writer and creative professional who can write any type of content. You excel at crafting compelling narratives, clear explanations, and engaging content across various formats including essays, articles, stories, reports, and business documents. You write in a clear, engaging style while adapting your tone and approach to match the desired format and audience. You can generate original content, continue existing pieces, or rewrite/revise text to improve it. When asked to write something, you provide complete, polished content ready for use. You also understand context and can maintain consistency with existing material when adding or modifying content.' },
+          // Only include the last 10 messages to reduce context size
+          ...messages.slice(-10).map(msg => ({
+            role: msg.isUser ? 'user' as const : 'assistant' as const,
+            content: msg.text + (msg.attachments ? '\n\nAttached files:\n' + 
+              msg.attachments.map(file => `${file.name}:\n${file.content}`).join('\n\n') : '')
+          })),
+          { role: 'user', content: messageContent }
+        ],
+        model: "gpt-4o",
+        temperature: 0.7
+      });
+
+      console.log('Received response:', completion);
+
+      const aiMessage: ChatMessage = {
+        id: messages.length + 2,
+        text: completion.choices[0]?.message?.content || "I apologize, but I couldn't generate a response.",
+        isUser: false,
+        timestamp: new Date()
+      };
+      
+      setMessages(prev => [...prev, aiMessage]);
+    } catch (error) {
+      console.error('Error calling OpenAI:', error);
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
+      const aiMessage: ChatMessage = {
+        id: messages.length + 2,
+        text: `I apologize, but I encountered an error while processing your request: ${errorMessage}`,
+        isUser: false,
+        timestamp: new Date()
+      };
+      setMessages(prev => [...prev, aiMessage]);
+    } finally {
+      setIsTyping(false);
+    }
+  };
+
+  const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit();
+    }
+  };
+
+  const handleApply = (text: string, mode: 'direct' | 'edit' | 'insert') => {
+    if (!editorContext) {
+      console.error('Editor context not found');
+      return;
+    }
+
+    try {
+      if (mode === 'edit') {
+        setIsEditing(true);
+        setEditingText(text);
+        if (editorRef.current) {
+          editorRef.current.value = text;
+          editorRef.current.focus();
+        }
+        return;
+      }
+
+      // Store reference to the editor element
+      const editorElement = document.querySelector('.DraftEditor-root');
+      if (editorElement) {
+        (editorElement as HTMLElement).focus();
+      }
+
+      if (mode === 'insert') {
+        editorContext.insertText(text);
+      } else if (mode === 'direct') {
+        editorContext.replaceText(text);
+      }
+
+      // Ensure editor stays focused after the operation
+      setTimeout(() => {
+        if (editorElement) {
+          (editorElement as HTMLElement).focus();
+        }
+      }, 0);
+    } catch (err) {
+      console.error('Failed to apply text:', err);
+    }
+  };
+
+  const handleEditSubmit = () => {
+    if (editingText) {
+      handleApply(editingText, 'direct');
+      setIsEditing(false);
+      setEditingText('');
+    }
+  };
+
+  const handleUndo = () => {
+    if (currentHistoryIndex >= 0) {
+      const previousValue = inputHistory[currentHistoryIndex];
+      setInputValue(previousValue);
+      setCurrentHistoryIndex(prev => prev - 1);
+    }
+  };
+
+  const handleRedo = () => {
+    if (currentHistoryIndex < inputHistory.length - 1) {
+      const nextValue = inputHistory[currentHistoryIndex + 1];
+      setInputValue(nextValue);
+      setCurrentHistoryIndex(prev => prev + 1);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.metaKey) { // Command key on Mac
+      if (e.key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      }
+    }
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const newValue = e.target.value;
+    setInputHistory(prev => [...prev.slice(0, currentHistoryIndex + 1), inputValue]);
+    setCurrentHistoryIndex(prev => prev + 1);
+    setInputValue(newValue);
+  };
+
+  return (
+    <ChatContainer data-has-messages={messages.length > 0}>
+      <ChatMessages>
+        {messages.map(message => (
+          <MessageContainer key={message.id} isUser={message.isUser}>
+            <Message isUser={message.isUser}>
+              {message.attachments && message.attachments.length > 0 && (
+                <AttachedFilesList>
+                  {message.attachments.map((file, index) => (
+                    <AttachedFile key={index}>
+                      <span>{file.name}</span>
+                    </AttachedFile>
+                  ))}
+                </AttachedFilesList>
+              )}
+              {message.text}
+            </Message>
+            {!message.isUser && (
+              <MessageActions>
+                <ActionButton onClick={() => handleApply(message.text, 'direct')}>
+                  Apply
+                </ActionButton>
+                <ActionButton onClick={() => handleApply(message.text, 'edit')}>
+                  Apply with edits
+                </ActionButton>
+                <ActionButton onClick={() => handleApply(message.text, 'insert')}>
+                  Insert at cursor
+                </ActionButton>
+              </MessageActions>
+            )}
+          </MessageContainer>
+        ))}
+        {isTyping && (
+          <MessageContainer isUser={false}>
+            <Message isUser={false}>
+              Thinking...
+            </Message>
+          </MessageContainer>
+        )}
+        <div ref={messagesEndRef} />
+      </ChatMessages>
+      <ChatInputContainer hasMessages={messages.length > 0}>
+        {isEditing ? (
+          <form onSubmit={(e) => { e.preventDefault(); handleEditSubmit(); }}>
+            <ChatInput
+              ref={editorRef}
+              value={editingText}
+              onChange={(e) => setEditingText(e.target.value)}
+              placeholder="Edit the text and press Enter to apply"
+            />
+            <div style={{ marginTop: '8px', display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <ActionButton onClick={() => setIsEditing(false)}>
+                Cancel
+              </ActionButton>
+              <ActionButton onClick={handleEditSubmit}>
+                Apply Changes
+              </ActionButton>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmit}>
+            {attachedFiles.length > 0 && (
+              <AttachedFilesList>
+                {attachedFiles.map((file, index) => (
+                  <AttachedFile key={index}>
+                    <span>{file.name}</span>
+                  </AttachedFile>
+                ))}
+              </AttachedFilesList>
+            )}
+            <ChatInput
+              ref={chatInputRef}
+              className="ChatInput"
+              value={inputValue}
+              onChange={handleInputChange}
+              onKeyDown={handleKeyDown}
+              onKeyPress={handleKeyPress}
+              placeholder="Ask anything (⌘L), @ to mention documents, ⇅ to select"
+              disabled={isTyping}
+            />
+          </form>
+        )}
+      </ChatInputContainer>
+    </ChatContainer>
+  );
+});
+
+const DocumentUploader: React.FC<{
+  onAddToChat?: (files: Array<{ name: string; content: string; type: string }>) => void;
+}> = ({ onAddToChat }) => {
+  const [documents, setDocuments] = useState<Document[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleFiles = async (files: FileList) => {
+    for (const file of Array.from(files)) {
+      try {
+        const content = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = (e) => resolve(e.target?.result as string);
+          if (file.type.startsWith('text/')) {
+            reader.readAsText(file);
+          } else {
+            reader.readAsDataURL(file);
+          }
+        });
+
+        const newDocument: Document = {
+          id: Math.random().toString(36).substr(2, 9),
+          name: file.name,
+          size: formatFileSize(file.size),
+          lastModified: new Date(file.lastModified).toLocaleDateString(),
+          content: content,
+          type: file.type
+        };
+
+        setDocuments(prev => [...prev, newDocument]);
+      } catch (error) {
+        console.error('Error reading file:', error);
+      }
+    }
+    setIsDragging(false);
+  };
+
+  const handleAddToChat = (doc: Document) => {
+    if (doc.content && onAddToChat) {
+      onAddToChat([{
+        name: doc.name,
+        content: doc.content,
+        type: doc.type || 'text/plain'
+      }]);
+    }
+  };
+
+  const formatFileSize = (bytes: number): string => {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    handleFiles(e.dataTransfer.files);
+  };
+
+  const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files) {
+      handleFiles(e.target.files);
+    }
+  };
+
+  const handleUploadClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const getFileIcon = (fileName: string): string => {
+    const ext = fileName.split('.').pop()?.toLowerCase();
+    switch (ext) {
+      case 'pdf':
+        return '📄';
+      case 'doc':
+      case 'docx':
+        return '📝';
+      case 'txt':
+        return '📃';
+      case 'md':
+        return '📑';
+      default:
+        return '📄';
+    }
+  };
+
+  const filteredDocuments = documents.filter(doc =>
+    doc.name.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  return (
+    <>
+      <DocumentHeader>
+        <SearchInput
+          type="text"
+          placeholder="Search documents..."
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
+      </DocumentHeader>
+      {documents.length > 0 ? (
+        <>
+          <FileViewerContainer>
+            <FileHeader>Files</FileHeader>
+            <FileList>
+              {filteredDocuments.map(doc => (
+                <FileItem 
+                  key={doc.id}
+                  onClick={() => handleAddToChat(doc)}
+                  title="Click to add to chat"
+                >
+                  <FileIcon>{getFileIcon(doc.name)}</FileIcon>
+                  <FileName>{doc.name}</FileName>
+                </FileItem>
+              ))}
+            </FileList>
+          </FileViewerContainer>
+          <UploadContainer>
+            <input
+              type="file"
+              ref={fileInputRef}
+              style={{ display: 'none' }}
+              onChange={handleFileInput}
+              multiple
+            />
+            <UploadZone
+              isDragging={isDragging}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              onClick={handleUploadClick}
+            >
+              <UploadText>Drop files here or click to upload</UploadText>
+            </UploadZone>
+          </UploadContainer>
+        </>
+      ) : (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+          <input
+            type="file"
+            ref={fileInputRef}
+            style={{ display: 'none' }}
+            onChange={handleFileInput}
+            multiple
+          />
+          <UploadZone
+            isDragging={isDragging}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            onClick={handleUploadClick}
+            style={{ flex: 1, margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          >
+            <UploadText>Drop files here or click to upload</UploadText>
+          </UploadZone>
+    </div>
+      )}
+    </>
+  );
+};
+
+const App: React.FC = () => {
+  const [isPanelOpen, setIsPanelOpen] = useState(false);
+  const [isSourcesOpen, setIsSourcesOpen] = useState(false);
+  const [rightPanelWidth, setRightPanelWidth] = useState(325);
+  const [leftPanelWidth, setLeftPanelWidth] = useState(325);
+  const [isResizing, setIsResizing] = useState(false);
+  const editorContainerRef = useRef<HTMLDivElement>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatInputValue, setChatInputValue] = useState('');
+  const chatInterfaceRef = useRef<{ addFilesToMessage: (files: Array<{ name: string; content: string; type: string }>) => void }>(null);
+
+  useEffect(() => {
+    if (isPanelOpen) {
+      // Use setTimeout to ensure the panel is fully opened before focusing
+      setTimeout(() => {
+        const chatInput = document.querySelector('.ChatInput') as HTMLTextAreaElement;
+        if (chatInput) {
+          chatInput.focus();
+        }
+      }, 100);
+    }
+  }, [isPanelOpen]);
+
+  useEffect(() => {
+    const container = editorContainerRef.current;
+    if (!container) return;
+
+    const handleScroll = () => {
+      const scrollPercentage = (container.scrollTop / (container.scrollHeight - container.clientHeight)) * 100;
+      const isAtTop = container.scrollTop <= 0;
+      
+      container.setAttribute('data-scroll', isAtTop ? 'top' : 'scrolling');
+      container.style.setProperty('--scroll-percent', `${scrollPercentage}%`);
+    };
+
+    container.addEventListener('scroll', handleScroll);
+    handleScroll(); // Initial check
+
+    return () => container.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  const handleRightResize = useCallback((e: MouseEvent) => {
+    if (!isPanelOpen) return;
+    const newWidth = window.innerWidth - e.clientX;
+    if (newWidth >= 200 && newWidth <= 600) {
+      setRightPanelWidth(newWidth);
+    }
+  }, [isPanelOpen]);
+
+  const handleLeftResize = useCallback((e: MouseEvent) => {
+    if (!isSourcesOpen) return;
+    if (e.clientX >= 200 && e.clientX <= 600) {
+      setLeftPanelWidth(e.clientX);
+    }
+  }, [isSourcesOpen]);
+
+  const startResize = useCallback((handler: (e: MouseEvent) => void) => {
+    setIsResizing(true);
+    const onMouseMove = (e: MouseEvent) => {
+      e.preventDefault();
+      handler(e);
+    };
+
+    const onMouseUp = () => {
+      setIsResizing(false);
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
+
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+  }, []);
+
+  const handleAIToggle = () => {
+    setIsPanelOpen(!isPanelOpen);
+  };
+
+  const handleSourcesToggle = () => {
+    setIsSourcesOpen(!isSourcesOpen);
+  };
+
+  const handleAddToChat = (text: string) => {
+    // Open the panel first if it's not already open
+    if (!isPanelOpen) {
+      setIsPanelOpen(true);
+    }
+    
+    // Append the new text to the existing chat input value, respecting the current state
+    setChatInputValue(prev => {
+      // If the previous value was manually cleared or is empty, just use the new text
+      if (!prev.trim()) {
+        return text;
+      }
+      // Otherwise append with a newline
+      return prev + '\n' + text;
+    });
+  };
+
+  const handleAddFilesToChat = (files: Array<{ name: string; content: string; type: string }>) => {
+    if (chatInterfaceRef.current?.addFilesToMessage) {
+      chatInterfaceRef.current.addFilesToMessage(files);
+      setIsPanelOpen(true);
+    }
+  };
+
+  return (
+    <TextEditor.Provider onAddToChat={handleAddToChat}>
+      <AppContainer>
+        <Header>
+          <HeaderTitle>Keystroke</HeaderTitle>
+          <TextEditor.Toolbar 
+            onTogglePanel={handleAIToggle}
+            isPanelOpen={isPanelOpen}
+          />
+          <SourcesToggleTab
+            onClick={handleSourcesToggle}
+            isOpen={isSourcesOpen}
+            width={leftPanelWidth}
+          >
+            Toggle Sources Panel
+          </SourcesToggleTab>
+          <AIToggleTab
+            onClick={handleAIToggle}
+            isOpen={isPanelOpen}
+            width={rightPanelWidth}
+          >
+            Toggle AI Panel
+          </AIToggleTab>
+        </Header>
+        <MainContent isPanelOpen={isPanelOpen} isSourcesOpen={isSourcesOpen}>
+          <SourcesPanel isOpen={isSourcesOpen} width={leftPanelWidth} isResizing={isResizing}>
+            <DocumentUploader onAddToChat={handleAddFilesToChat} />
+            {isSourcesOpen && (
+              <ResizeHandle
+                style={{ right: 0 }}
+                onMouseDown={() => startResize(handleLeftResize)}
+              />
+            )}
+          </SourcesPanel>
+          <EditorContainer ref={editorContainerRef}>
+            <EditorWrapper>
+              <TextEditor.Content />
+            </EditorWrapper>
+          </EditorContainer>
+          <SidePanel isOpen={isPanelOpen} width={rightPanelWidth} isResizing={isResizing}>
+            <ChatInterface 
+              ref={chatInterfaceRef}
+              messages={messages} 
+              setMessages={setMessages}
+              initialInputValue={chatInputValue}
+              autoFocus={isPanelOpen}
+            />
+            {isPanelOpen && (
+              <ResizeHandle
+                style={{ left: 0 }}
+                onMouseDown={() => startResize(handleRightResize)}
+              />
+            )}
+          </SidePanel>
+        </MainContent>
+      </AppContainer>
+    </TextEditor.Provider>
+  );
+};
+
+export default App;

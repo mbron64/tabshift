@@ -1,0 +1,1394 @@
+import React, { useState, useCallback, createContext, useContext, useRef, useEffect } from 'react';
+import { Editor, EditorState, RichUtils, Modifier, ContentBlock, getDefaultKeyBinding, getVisibleSelectionRect } from 'draft-js';
+import { Map as ImmutableMap } from 'immutable';
+import styled from '@emotion/styled';
+import 'draft-js/dist/Draft.css';
+
+type BlockDataKey = 'textAlign' | 'fontFamily' | 'fontSize' | 'color';
+
+interface BlockData {
+  textAlign?: string;
+  fontFamily?: string;
+  fontSize?: string;
+  color?: string;
+}
+
+export interface EditorContextType {
+  editorState: EditorState;
+  setEditorState: (state: EditorState) => void;
+  handleKeyCommand: (command: string, editorState: EditorState) => 'handled' | 'not-handled';
+  handleBeforeInput: (chars: string) => 'handled' | 'not-handled';
+  toggleInlineStyle: (style: string) => void;
+  toggleBlockType: (blockType: string) => void;
+  toggleTextAlign: (align: string) => void;
+  toggleFontFamily: (font: string) => void;
+  toggleFontSize: (size: string) => void;
+  toggleColor: (color: string) => void;
+  setCustomFontSize: (size: number) => void;
+  insertText: (text: string) => void;
+  replaceText: (text: string) => void;
+  undo: () => void;
+  redo: () => void;
+  addToChat?: (text: string) => void;
+}
+
+interface ZoomContextType {
+  zoom: number;
+  setZoom: (zoom: number | ((prev: number) => number)) => void;
+}
+
+interface ToolbarProps {
+  onTogglePanel: () => void;
+  isPanelOpen: boolean;
+}
+
+export const EditorContext = createContext<EditorContextType | null>(null);
+const ZoomContext = createContext<ZoomContextType | null>(null);
+
+const EditorContainer = styled.div<{ zoom: number }>`
+  .DraftEditor-root {
+    min-height: 300px;
+    transform: scale(${props => props.zoom});
+    transform-origin: top left;
+    width: ${props => 100 / props.zoom}%;
+  }
+  
+  .text-left {
+    text-align: left;
+  }
+  
+  .text-center {
+    text-align: center;
+  }
+  
+  .text-right {
+    text-align: right;
+  }
+  
+  .font-arial {
+    font-family: Arial, sans-serif;
+  }
+  
+  .font-times {
+    font-family: 'Times New Roman', Times, serif;
+  }
+  
+  .font-georgia {
+    font-family: Georgia, serif;
+  }
+  
+  .font-courier {
+    font-family: 'Courier New', Courier, monospace;
+  }
+  
+  .size-small {
+    font-size: 12px;
+  }
+  
+  .size-normal {
+    font-size: 16px;
+  }
+  
+  .size-large {
+    font-size: 20px;
+  }
+  
+  .size-huge {
+    font-size: 24px;
+  }
+
+  .color-black { color: black; }
+  .color-red { color: #e53935; }
+  .color-blue { color: #1e88e5; }
+  .color-green { color: #43a047; }
+  .color-purple { color: #8e24aa; }
+  .color-custom { }
+
+  .FONTSIZE-8 { font-size: 8px; }
+  .FONTSIZE-9 { font-size: 9px; }
+  .FONTSIZE-10 { font-size: 10px; }
+  .FONTSIZE-11 { font-size: 11px; }
+  .FONTSIZE-12 { font-size: 12px; }
+  .FONTSIZE-14 { font-size: 14px; }
+  .FONTSIZE-16 { font-size: 16px; }
+  .FONTSIZE-18 { font-size: 18px; }
+  .FONTSIZE-20 { font-size: 20px; }
+  .FONTSIZE-22 { font-size: 22px; }
+  .FONTSIZE-24 { font-size: 24px; }
+  .FONTSIZE-26 { font-size: 26px; }
+  .FONTSIZE-28 { font-size: 28px; }
+  .FONTSIZE-36 { font-size: 36px; }
+  .FONTSIZE-48 { font-size: 48px; }
+  .FONTSIZE-72 { font-size: 72px; }
+
+  .HIGHLIGHT-YELLOW { background-color: #fff9c4; }
+  .HIGHLIGHT-GREEN { background-color: #c8e6c9; }
+  .HIGHLIGHT-BLUE { background-color: #bbdefb; }
+
+  .SUBSCRIPT {
+    vertical-align: sub;
+    font-size: smaller;
+  }
+
+  .SUPERSCRIPT {
+    vertical-align: super;
+    font-size: smaller;
+  }
+
+  blockquote {
+    border-left: 3px solid #e0e0e0;
+    margin: 1em 0;
+    padding-left: 1em;
+    font-style: italic;
+    color: #666;
+  }
+
+  .public-DraftStyleDefault-pre {
+    background-color: #f5f5f5;
+    padding: 1em;
+    border-radius: 4px;
+    font-family: 'Courier New', Courier, monospace;
+    margin: 1em 0;
+  }
+
+  .public-DraftStyleDefault-indent1 {
+    margin-left: 2em;
+  }
+
+  .public-DraftStyleDefault-indent2 {
+    margin-left: 4em;
+  }
+
+  .public-DraftStyleDefault-indent3 {
+    margin-left: 6em;
+  }
+`;
+
+const ToolbarContainer = styled.div`
+  display: flex;
+  gap: 4px;
+  flex-wrap: nowrap;
+  align-items: center;
+  position: relative;
+  padding: 0.35rem;
+  width: 100%;
+  min-height: 40px;
+  background: white;
+`;
+
+const ToolbarCenter = styled.div`
+  display: flex;
+  gap: 3px;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-start;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  
+  &::-webkit-scrollbar {
+    display: none;
+  }
+`;
+
+const ToolbarRight = styled.div`
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  margin-left: auto;
+  padding-left: 8px;
+  border-left: 1px solid #e0e0e0;
+`;
+
+const ToolbarGroup = styled.div`
+  display: flex;
+  gap: 3px;
+  padding: 0 4px;
+  border-right: 1px solid #e0e0e0;
+  flex-shrink: 0;
+  align-items: center;
+  height: 28px;
+  
+  &:last-child {
+    border-right: none;
+    padding-right: 0;
+  }
+
+  &:first-of-type {
+    padding-left: 0;
+  }
+`;
+
+const ToolbarButton = styled.button`
+  padding: 3px 8px;
+  background: white;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  min-width: 32px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  
+  &:hover {
+    background: #f0f0f0;
+  }
+  
+  &.active {
+    background: #e3e3e3;
+  }
+`;
+
+const ToolbarSelect = styled.select`
+  padding: 2px 6px;
+  background: white;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  min-width: 100px;
+  height: 24px;
+`;
+
+const ToolbarInput = styled.input`
+  padding: 2px 6px;
+  background: white;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  width: 48px;
+  height: 24px;
+  
+  &[type="color"] {
+    padding: 1px 2px;
+    width: 32px;
+  }
+  
+  &[type="number"] {
+    width: 54px;
+  }
+`;
+
+const ZoomContainer = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  
+  span {
+    min-width: 40px;
+    text-align: center;
+    font-size: 13px;
+  }
+`;
+
+const AIToggleButton = styled(ToolbarButton)`
+  background: linear-gradient(120deg, #2196F3, #1565C0);
+  color: white;
+  border: none;
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  padding: 4px 12px;
+  height: 24px;
+  font-size: 12px;
+  transition: all 0.3s ease;
+  
+  &:hover {
+    background: linear-gradient(120deg, #1E88E5, #0D47A1);
+    transform: translateY(-1px);
+    box-shadow: 0 2px 4px rgba(33, 150, 243, 0.2);
+  }
+  
+  &.active {
+    background: linear-gradient(120deg, #1976D2, #0D47A1);
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.1);
+    transform: translateY(1px);
+  }
+`;
+
+const DropdownContent = styled.div<{ isOpen: boolean }>`
+  display: ${props => props.isOpen ? 'block' : 'none'};
+  position: absolute;
+  top: 100%;
+  right: 0;
+  background-color: white;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  z-index: 1000;
+  min-width: 200px;
+  padding: 0.5rem;
+`;
+
+const DropdownGroup = styled.div`
+  padding: 0.5rem;
+  border-bottom: 1px solid #e0e0e0;
+
+  &:last-child {
+    border-bottom: none;
+  }
+`;
+
+const DropdownButton = styled(ToolbarButton)`
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 0.5rem 1rem;
+  border: none;
+  
+  &:hover {
+    background-color: #f5f5f5;
+  }
+`;
+
+const MoreToolsContainer = styled.div`
+  position: relative;
+  margin-left: auto;
+  margin-right: 10px;
+`;
+
+const MoreToolsButton = styled(ToolbarButton)`
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: #f8f9fa;
+  border-color: #e0e0e0;
+  
+  &:hover {
+    background: #f0f0f0;
+  }
+  
+  &.active {
+    background: #e3e3e3;
+  }
+`;
+
+const ToolbarDropdown = styled.div`
+  position: relative;
+  display: inline-block;
+`;
+
+const DropdownMenu = styled.div<{ isOpen: boolean }>`
+  position: absolute;
+  top: 100%;
+  left: 0;
+  background: white;
+  border: 1px solid #d0d0d0;
+  border-radius: 3px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  display: ${props => props.isOpen ? 'block' : 'none'};
+  z-index: 1000;
+  min-width: 160px;
+  padding: 3px;
+  margin-top: 2px;
+`;
+
+const DropdownItem = styled(ToolbarButton)`
+  width: 100%;
+  justify-content: flex-start;
+  border: none;
+  border-radius: 2px;
+  padding: 4px 8px;
+  height: 24px;
+  font-size: 12px;
+  
+  &:hover {
+    background: #f0f0f0;
+  }
+`;
+
+const ColorPickerDropdown = styled(DropdownMenu)`
+  width: 200px;
+  padding: 8px;
+`;
+
+const ColorSection = styled.div`
+  margin-bottom: 12px;
+
+  &:last-child {
+    margin-bottom: 0;
+  }
+`;
+
+const ColorSectionTitle = styled.div`
+  font-size: 12px;
+  color: #666;
+  margin-bottom: 4px;
+  padding: 0 4px;
+`;
+
+const ColorGrid = styled.div`
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+`;
+
+const ColorButton = styled.button<{ color: string; isText?: boolean }>`
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
+  cursor: pointer;
+  background-color: ${props => props.color};
+  ${props => props.isText && `
+    &::after {
+      content: 'A';
+      color: ${props.color};
+      font-size: 12px;
+      font-weight: bold;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      background: white;
+    }
+  `}
+
+  &:hover {
+    border-color: #2196F3;
+  }
+`;
+
+const CustomColorSection = styled.div`
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e0e0e0;
+`;
+
+const FloatingButton = styled.button`
+  position: absolute;
+  background: linear-gradient(120deg, #2196F3, #1565C0);
+  color: white;
+  border: none;
+  border-radius: 20px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: inherit;
+  opacity: 0;
+  transform: translateY(4px) translateX(-50%);
+  transition: all 0.1s ease-out;
+  pointer-events: none;
+  gap: 4px;
+  font-weight: 500;
+
+  &.visible {
+    opacity: 1;
+    transform: translateY(0) translateX(-50%);
+    pointer-events: auto;
+  }
+
+  &:hover {
+    background: linear-gradient(120deg, #1E88E5, #0D47A1);
+    transform: translateY(0) translateX(-50%) scale(1.05);
+  }
+
+  &:active {
+    transform: translateY(1px) translateX(-50%) scale(0.95);
+  }
+`;
+
+const SelectionTooltip = styled.div<{ visible: boolean }>`
+  position: absolute;
+  background: rgba(33, 150, 243, 0.1);
+  border: 1px solid rgba(33, 150, 243, 0.2);
+  border-radius: 4px;
+  padding: 2px;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+  opacity: ${props => props.visible ? 1 : 0};
+`;
+
+const ViewModeButton = styled(ToolbarButton)<{ active?: boolean }>`
+  background: ${props => props.active ? '#e3e3e3' : 'white'};
+  min-width: 32px;
+  
+  &:hover {
+    background: ${props => props.active ? '#d1d1d1' : '#f0f0f0'};
+  }
+`;
+
+const CountBadge = styled.div`
+  font-size: 12px;
+  color: #666;
+  padding: 3px 8px;
+  background: #f5f5f5;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+`;
+
+const Toolbar: React.FC<ToolbarProps> = ({ 
+  onTogglePanel, 
+  isPanelOpen
+}) => {
+  const context = useContext(EditorContext);
+  if (!context) throw new Error('Toolbar must be used within EditorProvider');
+  
+  const { 
+    editorState,
+    setEditorState,
+    toggleInlineStyle, 
+    toggleBlockType,
+    toggleTextAlign,
+    toggleFontFamily,
+    toggleFontSize,
+    toggleColor,
+    setCustomFontSize,
+    undo,
+    redo,
+    addToChat
+  } = context;
+  
+  const currentInlineStyle = editorState.getCurrentInlineStyle();
+  const selection = editorState.getSelection();
+  const blockType = editorState
+    .getCurrentContent()
+    .getBlockForKey(selection.getStartKey())
+    .getType();
+
+  const currentStyle = editorState
+    .getCurrentContent()
+    .getBlockForKey(selection.getStartKey())
+    .getData();
+
+  const currentAlignment = currentStyle.get('textAlign') || 'left';
+  const currentFont = currentStyle.get('fontFamily') || 'Arial';
+  const currentSize = currentStyle.get('fontSize') || 'normal';
+
+  const [zoom, setZoom] = useState(1);
+  const [customColor, setCustomColor] = useState('#000000');
+  const [fontSize, setFontSize] = useState(16);
+  
+  const [openDropdown, setOpenDropdown] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'edit' | 'read' | 'focus'>('edit');
+  const [wordCount, setWordCount] = useState({ words: 0, chars: 0 });
+  const [showVersionHistory, setShowVersionHistory] = useState(false);
+  
+  const [buttonPosition, setButtonPosition] = useState<{ top: number; left: number } | null>(null);
+  const editorRef = useRef<Editor>(null);
+
+  const updateButtonPosition = useCallback(() => {
+    const selection = window.getSelection();
+    const editorElement = editorRef.current?.editor;
+    
+    // Show button as soon as text selection starts
+    if (!selection || !editorElement || !selection.toString()) {
+      setButtonPosition(null);
+      return;
+    }
+
+    const range = selection.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    const editorRect = editorElement.getBoundingClientRect();
+
+    setButtonPosition({
+      top: rect.bottom - editorRect.top + 8,
+      left: rect.left + (rect.width / 2) - editorRect.left
+    });
+  }, []);
+
+  const handleChange = useCallback((newState: EditorState) => {
+    setEditorState(newState);
+    updateButtonPosition();
+  }, [setEditorState, updateButtonPosition]);
+
+  const handleColorChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const color = e.target.value;
+    setCustomColor(color);
+    toggleColor(color);
+  };
+
+  const handleFontSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const size = parseInt(e.target.value);
+    if (!isNaN(size) && size > 0) {
+      setFontSize(size);
+      // Remove any existing font size styles
+      const currentStyles = editorState.getCurrentInlineStyle();
+      let newState = editorState;
+      
+      currentStyles.forEach(s => {
+        if (s && s.startsWith('FONTSIZE-')) {
+          newState = RichUtils.toggleInlineStyle(newState, s.toString());
+        }
+      });
+      
+      // Apply the new font size style
+      newState = RichUtils.toggleInlineStyle(newState, `FONTSIZE-${size}`);
+      setEditorState(newState);
+    }
+  };
+
+  const handleDropdownClick = (dropdownName: string) => {
+    setOpenDropdown(openDropdown === dropdownName ? null : dropdownName);
+  };
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (openDropdown && !(event.target as Element).closest('.toolbar-dropdown')) {
+        setOpenDropdown(null);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [openDropdown]);
+
+  const TEXT_COLORS = [
+    { name: 'Black', value: '#000000' },
+    { name: 'Dark Gray', value: '#666666' },
+    { name: 'Red', value: '#e53935' },
+    { name: 'Blue', value: '#1e88e5' },
+    { name: 'Green', value: '#43a047' },
+    { name: 'Purple', value: '#8e24aa' },
+    { name: 'Orange', value: '#fb8c00' },
+    { name: 'Brown', value: '#795548' },
+    { name: 'Teal', value: '#009688' },
+    { name: 'Navy', value: '#1a237e' }
+  ];
+
+  const HIGHLIGHT_COLORS = [
+    { name: 'Yellow', value: '#fff9c4' },
+    { name: 'Green', value: '#c8e6c9' },
+    { name: 'Blue', value: '#bbdefb' },
+    { name: 'Pink', value: '#f8bbd0' },
+    { name: 'Orange', value: '#ffe0b2' },
+    { name: 'Purple', value: '#e1bee7' },
+    { name: 'Gray', value: '#f5f5f5' },
+    { name: 'Cyan', value: '#b2ebf2' },
+    { name: 'Lime', value: '#f0f4c3' },
+    { name: 'Peach', value: '#ffccbc' }
+  ];
+
+  // Update word count when editor content changes
+  useEffect(() => {
+    const content = editorState.getCurrentContent();
+    const text = content.getPlainText();
+    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+    const chars = text.length;
+    setWordCount({ words, chars });
+  }, [editorState]);
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  const handleExport = (format: string) => {
+    const content = editorState.getCurrentContent().getPlainText();
+    const blob = new Blob([content], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `document.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleAddToChat = useCallback((text: string) => {
+    // Only pass the trimmed text if it exists and we have a handler
+    const trimmedText = text.trim();
+    if (addToChat && trimmedText) {
+      addToChat(trimmedText);
+    }
+  }, [addToChat]);
+
+  const handleMouseUp = useCallback(() => {
+    // Clear button position when mouse is released
+    setButtonPosition(null);
+  }, []);
+
+  return (
+    <ToolbarContainer>
+      <ToolbarCenter>
+        <ToolbarGroup>
+          <ToolbarButton onClick={undo} title="Undo (⌘Z)">↶</ToolbarButton>
+          <ToolbarButton onClick={redo} title="Redo (⌘⇧Z)">↷</ToolbarButton>
+          <ToolbarButton onClick={() => setShowVersionHistory(!showVersionHistory)} title="Version History">
+            🕒
+          </ToolbarButton>
+        </ToolbarGroup>
+
+        <ToolbarGroup>
+          <ToolbarSelect 
+            value={currentFont}
+            onChange={(e) => toggleFontFamily(e.target.value)}
+          >
+            <option value="Arial">Arial</option>
+            <option value="Times">Times New Roman</option>
+            <option value="Georgia">Georgia</option>
+            <option value="Courier">Courier New</option>
+            <option value="Helvetica">Helvetica</option>
+            <option value="Verdana">Verdana</option>
+            <option value="Tahoma">Tahoma</option>
+          </ToolbarSelect>
+          
+          <ToolbarInput
+            type="number"
+            min="8"
+            max="72"
+            value={fontSize}
+            onChange={handleFontSizeChange}
+            title="Font Size"
+          />
+        </ToolbarGroup>
+
+        <ToolbarGroup>
+          <ToolbarButton
+            className={currentInlineStyle.has('BOLD') ? 'active' : ''}
+            onClick={() => toggleInlineStyle('BOLD')}
+            title="Bold (⌘B)"
+          >
+            B
+          </ToolbarButton>
+          <ToolbarButton
+            className={currentInlineStyle.has('ITALIC') ? 'active' : ''}
+            onClick={() => toggleInlineStyle('ITALIC')}
+            title="Italic (⌘I)"
+          >
+            I
+          </ToolbarButton>
+          <ToolbarButton
+            className={currentInlineStyle.has('UNDERLINE') ? 'active' : ''}
+            onClick={() => toggleInlineStyle('UNDERLINE')}
+            title="Underline (⌘U)"
+          >
+            U
+          </ToolbarButton>
+          <ToolbarButton
+            className={currentInlineStyle.has('STRIKETHROUGH') ? 'active' : ''}
+            onClick={() => toggleInlineStyle('STRIKETHROUGH')}
+            title="Strikethrough"
+          >
+            S
+          </ToolbarButton>
+        </ToolbarGroup>
+
+        <ToolbarGroup>
+          <ToolbarDropdown className="toolbar-dropdown">
+            <ToolbarButton
+              onClick={() => handleDropdownClick('text-color')}
+              title="Text Color"
+            >
+              A▾
+            </ToolbarButton>
+            <ColorPickerDropdown isOpen={openDropdown === 'text-color'}>
+              <ColorSection>
+                <ColorSectionTitle>Text Colors</ColorSectionTitle>
+                <ColorGrid>
+                  {TEXT_COLORS.map(color => (
+                    <ColorButton
+                      key={color.value}
+                      color={color.value}
+                      isText
+                      onClick={() => toggleColor(color.value)}
+                      title={color.name}
+                    />
+                  ))}
+                </ColorGrid>
+              </ColorSection>
+              <CustomColorSection>
+                <ColorSectionTitle>Custom Color</ColorSectionTitle>
+                <ToolbarInput
+                  type="color"
+                  value={customColor}
+                  onChange={handleColorChange}
+                  title="Custom Color"
+                  style={{ width: '100%' }}
+                />
+              </CustomColorSection>
+            </ColorPickerDropdown>
+          </ToolbarDropdown>
+
+          <ToolbarDropdown className="toolbar-dropdown">
+            <ToolbarButton
+              onClick={() => handleDropdownClick('highlight')}
+              title="Highlight Color"
+            >
+              ⬚▾
+            </ToolbarButton>
+            <ColorPickerDropdown isOpen={openDropdown === 'highlight'}>
+              <ColorSection>
+                <ColorSectionTitle>Highlight Colors</ColorSectionTitle>
+                <ColorGrid>
+                  {HIGHLIGHT_COLORS.map(color => (
+                    <ColorButton
+                      key={color.value}
+                      color={color.value}
+                      onClick={() => toggleInlineStyle(`HIGHLIGHT-${color.name.toUpperCase()}`)}
+                      title={color.name}
+                    />
+                  ))}
+                </ColorGrid>
+              </ColorSection>
+            </ColorPickerDropdown>
+          </ToolbarDropdown>
+        </ToolbarGroup>
+
+        <ToolbarGroup>
+          <ToolbarButton
+            className={currentAlignment === 'left' ? 'active' : ''}
+            onClick={() => toggleTextAlign('left')}
+            title="Align Left"
+          >
+            ←
+          </ToolbarButton>
+          <ToolbarButton
+            className={currentAlignment === 'center' ? 'active' : ''}
+            onClick={() => toggleTextAlign('center')}
+            title="Align Center"
+          >
+            ↔
+          </ToolbarButton>
+          <ToolbarButton
+            className={currentAlignment === 'right' ? 'active' : ''}
+            onClick={() => toggleTextAlign('right')}
+            title="Align Right"
+          >
+            →
+          </ToolbarButton>
+          <ToolbarButton
+            className={currentAlignment === 'justify' ? 'active' : ''}
+            onClick={() => toggleTextAlign('justify')}
+            title="Justify"
+          >
+            ⇔
+          </ToolbarButton>
+        </ToolbarGroup>
+
+        <ToolbarGroup>
+          <ToolbarButton
+            className={blockType === 'unordered-list-item' ? 'active' : ''}
+            onClick={() => toggleBlockType('unordered-list-item')}
+            title="Bullet List"
+          >
+            •
+          </ToolbarButton>
+          <ToolbarButton
+            className={blockType === 'ordered-list-item' ? 'active' : ''}
+            onClick={() => toggleBlockType('ordered-list-item')}
+            title="Numbered List"
+          >
+            1.
+          </ToolbarButton>
+          <ToolbarButton
+            onClick={() => console.log('Decrease indent')}
+            title="Decrease Indent"
+          >
+            ←|
+          </ToolbarButton>
+          <ToolbarButton
+            onClick={() => console.log('Increase indent')}
+            title="Increase Indent"
+          >
+            |→
+          </ToolbarButton>
+        </ToolbarGroup>
+
+        <ToolbarGroup>
+          <ToolbarDropdown className="toolbar-dropdown">
+            <ToolbarButton
+              onClick={() => handleDropdownClick('insert')}
+              title="Insert"
+            >
+              +▾
+            </ToolbarButton>
+            <DropdownMenu isOpen={openDropdown === 'insert'}>
+              <DropdownItem onClick={() => console.log('Insert Table')}>
+                ⊞ Table
+              </DropdownItem>
+              <DropdownItem onClick={() => console.log('Insert Image')}>
+                🖼 Image
+              </DropdownItem>
+              <DropdownItem onClick={() => console.log('Insert Link')}>
+                🔗 Link
+              </DropdownItem>
+              <DropdownItem onClick={() => console.log('Insert Page Break')}>
+                ⊟ Page Break
+              </DropdownItem>
+              <DropdownItem onClick={() => console.log('Insert Special Character')}>
+                Ω Special Character
+              </DropdownItem>
+              <DropdownItem onClick={() => console.log('Insert Date')}>
+                📅 Date
+              </DropdownItem>
+              <DropdownItem onClick={() => console.log('Insert Time')}>
+                🕒 Time
+              </DropdownItem>
+            </DropdownMenu>
+          </ToolbarDropdown>
+        </ToolbarGroup>
+
+        <ToolbarGroup>
+          <ToolbarDropdown className="toolbar-dropdown">
+            <ToolbarButton
+              onClick={() => handleDropdownClick('format')}
+              title="Advanced Format"
+            >
+              ¶▾
+            </ToolbarButton>
+            <DropdownMenu isOpen={openDropdown === 'format'}>
+              <DropdownItem
+                className={blockType === 'header-one' ? 'active' : ''}
+                onClick={() => toggleBlockType('header-one')}
+              >
+                H1 Heading
+              </DropdownItem>
+              <DropdownItem
+                className={blockType === 'header-two' ? 'active' : ''}
+                onClick={() => toggleBlockType('header-two')}
+              >
+                H2 Heading
+              </DropdownItem>
+              <DropdownItem
+                className={blockType === 'header-three' ? 'active' : ''}
+                onClick={() => toggleBlockType('header-three')}
+              >
+                H3 Heading
+              </DropdownItem>
+              <DropdownItem
+                className={blockType === 'blockquote' ? 'active' : ''}
+                onClick={() => toggleBlockType('blockquote')}
+              >
+                " Quote
+              </DropdownItem>
+              <DropdownItem
+                className={blockType === 'code-block' ? 'active' : ''}
+                onClick={() => toggleBlockType('code-block')}
+              >
+                {'</>'} Code Block
+              </DropdownItem>
+              <DropdownItem
+                className={currentInlineStyle.has('SUBSCRIPT') ? 'active' : ''}
+                onClick={() => toggleInlineStyle('SUBSCRIPT')}
+              >
+                X₂ Subscript
+              </DropdownItem>
+              <DropdownItem
+                className={currentInlineStyle.has('SUPERSCRIPT') ? 'active' : ''}
+                onClick={() => toggleInlineStyle('SUPERSCRIPT')}
+              >
+                X² Superscript
+              </DropdownItem>
+            </DropdownMenu>
+          </ToolbarDropdown>
+        </ToolbarGroup>
+
+        <ToolbarGroup>
+          <ToolbarButton
+            onClick={() => console.log('Find/Replace')}
+            title="Find/Replace (⌘F)"
+          >
+            🔍
+          </ToolbarButton>
+          <ToolbarButton
+            onClick={() => console.log('Spell Check')}
+            title="Spell Check"
+          >
+            ✓
+          </ToolbarButton>
+        </ToolbarGroup>
+
+        <ToolbarGroup>
+          <ToolbarButton
+            onClick={() => {
+              const selection = editorState.getSelection();
+              if (!selection.isCollapsed() && addToChat) {
+                const content = editorState.getCurrentContent();
+                const block = content.getBlockForKey(selection.getStartKey());
+                const text = block.getText().slice(selection.getStartOffset(), selection.getEndOffset()).trim();
+                addToChat(text);
+                // Clear the selection
+                const newSelection = selection.merge({
+                  anchorOffset: selection.getEndOffset(),
+                  focusOffset: selection.getEndOffset(),
+                });
+                setEditorState(EditorState.forceSelection(editorState, newSelection));
+              }
+            }}
+            title="Add selected text to chat"
+          >
+            💬
+          </ToolbarButton>
+        </ToolbarGroup>
+      </ToolbarCenter>
+
+      <ToolbarRight>
+        {/* Word count */}
+        <CountBadge title="Word and character count">
+          <span>{wordCount.words} words</span>
+          <span>•</span>
+          <span>{wordCount.chars} chars</span>
+        </CountBadge>
+
+        {/* View modes */}
+        <ToolbarGroup>
+          <ViewModeButton
+            active={viewMode === 'edit'}
+            onClick={() => setViewMode('edit')}
+            title="Edit Mode"
+          >
+            ✎
+          </ViewModeButton>
+          <ViewModeButton
+            active={viewMode === 'read'}
+            onClick={() => setViewMode('read')}
+            title="Read Mode"
+          >
+            👁
+          </ViewModeButton>
+          <ViewModeButton
+            active={viewMode === 'focus'}
+            onClick={() => setViewMode('focus')}
+            title="Focus Mode"
+          >
+            ⚡
+          </ViewModeButton>
+        </ToolbarGroup>
+
+        {/* Export and print */}
+        <ToolbarGroup>
+          <ToolbarDropdown className="toolbar-dropdown">
+            <ToolbarButton
+              onClick={() => handleDropdownClick('export')}
+              title="Export"
+            >
+              ↓
+            </ToolbarButton>
+            <DropdownMenu isOpen={openDropdown === 'export'}>
+              <DropdownItem onClick={() => handleExport('txt')}>
+                📄 Plain Text (.txt)
+              </DropdownItem>
+              <DropdownItem onClick={() => handleExport('md')}>
+                📝 Markdown (.md)
+              </DropdownItem>
+              <DropdownItem onClick={() => handleExport('html')}>
+                🌐 HTML (.html)
+              </DropdownItem>
+              <DropdownItem onClick={() => handleExport('pdf')}>
+                📑 PDF (.pdf)
+              </DropdownItem>
+            </DropdownMenu>
+          </ToolbarDropdown>
+          <ToolbarButton onClick={handlePrint} title="Print (⌘P)">
+            🖨
+          </ToolbarButton>
+        </ToolbarGroup>
+      </ToolbarRight>
+    </ToolbarContainer>
+  );
+};
+
+const Content: React.FC = () => {
+  const context = useContext(EditorContext);
+  if (!context) throw new Error('Content must be used within EditorProvider');
+  
+  const { editorState, setEditorState, handleKeyCommand, handleBeforeInput, addToChat } = context;
+  const editorRef = useRef<Editor>(null);
+  const [buttonPosition, setButtonPosition] = useState<{ top: number; left: number } | null>(null);
+
+  const updateButtonPosition = useCallback(() => {
+    const selection = window.getSelection();
+    const editorElement = editorRef.current?.editor;
+    
+    // Show button as soon as text selection starts
+    if (!selection || !editorElement || !selection.toString()) {
+      setButtonPosition(null);
+      return;
+    }
+
+    const range = selection.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    const editorRect = editorElement.getBoundingClientRect();
+
+    setButtonPosition({
+      top: rect.bottom - editorRect.top + 8,
+      left: rect.left + (rect.width / 2) - editorRect.left
+    });
+  }, []);
+
+  const handleChange = useCallback((newState: EditorState) => {
+    setEditorState(newState);
+    updateButtonPosition();
+  }, [setEditorState, updateButtonPosition]);
+
+  useEffect(() => {
+    document.addEventListener('selectionchange', updateButtonPosition);
+    return () => document.removeEventListener('selectionchange', updateButtonPosition);
+  }, [updateButtonPosition]);
+
+  const handleAddToChat = useCallback(() => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !addToChat) return;
+
+    // Get the selected text directly from the window selection
+    const text = selection.toString().trim();
+    if (text && addToChat) {
+      addToChat(text);
+      // Clear the selection after adding to chat
+      selection.removeAllRanges();
+      setButtonPosition(null);
+    }
+  }, [addToChat]);
+
+  const handleMouseUp = useCallback(() => {
+    // Clear button position when mouse is released
+    setButtonPosition(null);
+  }, []);
+
+  return (
+    <EditorContainer zoom={1}>
+      <Editor
+        ref={editorRef}
+        editorState={editorState}
+        onChange={handleChange}
+        handleKeyCommand={handleKeyCommand}
+        handleBeforeInput={handleBeforeInput}
+        placeholder="Start typing..."
+      />
+      {buttonPosition && (
+        <FloatingButton
+          style={{
+            top: `${buttonPosition.top}px`,
+            left: `${buttonPosition.left}px`,
+          }}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            handleAddToChat();
+          }}
+          onMouseUp={handleMouseUp}
+          className="visible"
+          title="Add to Chat"
+        >
+          Add to Chat
+        </FloatingButton>
+      )}
+    </EditorContainer>
+  );
+};
+
+const ZoomProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [zoom, setZoom] = useState(1);
+  
+  return (
+    <ZoomContext.Provider value={{ zoom, setZoom }}>
+      {children}
+    </ZoomContext.Provider>
+  );
+};
+
+const toggleBlockData = (editorState: EditorState, key: BlockDataKey, value: string) => {
+  const selection = editorState.getSelection();
+  const content = editorState.getCurrentContent();
+  const block = content.getBlockForKey(selection.getStartKey());
+  const blockData = block.getData();
+  const newData = blockData.set(key, value);
+  
+  const newContentState = Modifier.setBlockData(content, selection, newData);
+  return EditorState.push(editorState, newContentState, 'change-block-data');
+};
+
+const EditorProvider: React.FC<{ 
+  children: React.ReactNode;
+  onAddToChat?: (text: string) => void;
+}> = ({ children, onAddToChat }) => {
+  const [editorState, setEditorState] = useState(() => EditorState.createEmpty());
+
+  const undo = useCallback(() => {
+    const undoStack = editorState.getUndoStack();
+    if (!undoStack.isEmpty()) {
+      setEditorState(EditorState.undo(editorState));
+    }
+  }, [editorState]);
+
+  const redo = useCallback(() => {
+    const redoStack = editorState.getRedoStack();
+    if (!redoStack.isEmpty()) {
+      setEditorState(EditorState.redo(editorState));
+    }
+  }, [editorState]);
+
+  const handleKeyCommand = useCallback((command: string, editorState: EditorState) => {
+    if (command === 'undo' || command === 'command+z') {
+      undo();
+      return 'handled';
+    }
+    if (command === 'redo' || command === 'command+shift+z') {
+      redo();
+      return 'handled';
+    }
+    
+    const newState = RichUtils.handleKeyCommand(editorState, command);
+    if (newState) {
+      setEditorState(newState);
+      return 'handled';
+    }
+    return 'not-handled';
+  }, [undo, redo]);
+
+  const handleBeforeInput = useCallback((chars: string) => {
+    return 'not-handled';
+  }, []);
+
+  const toggleInlineStyle = useCallback((style: string) => {
+    let newState = editorState;
+    
+    if (style.startsWith('FONTSIZE-')) {
+      // Remove any existing font size styles
+      const currentStyles = newState.getCurrentInlineStyle();
+      currentStyles.forEach(s => {
+        if (s && s.startsWith('FONTSIZE-')) {
+          newState = RichUtils.toggleInlineStyle(newState, s.toString());
+        }
+      });
+      
+      // Apply the new font size style
+      newState = RichUtils.toggleInlineStyle(newState, style);
+    } else {
+      newState = RichUtils.toggleInlineStyle(newState, style);
+    }
+    
+    setEditorState(newState);
+  }, [editorState]);
+
+  const toggleBlockType = useCallback((blockType: string) => {
+    setEditorState(RichUtils.toggleBlockType(editorState, blockType));
+  }, [editorState]);
+
+  const toggleTextAlign = useCallback((align: string) => {
+    setEditorState(state => toggleBlockData(state, 'textAlign', align));
+  }, []);
+
+  const toggleFontFamily = useCallback((font: string) => {
+    setEditorState(state => toggleBlockData(state, 'fontFamily', font));
+  }, []);
+
+  const toggleFontSize = useCallback((size: string) => {
+    setEditorState(state => toggleBlockData(state, 'fontSize', size));
+  }, []);
+
+  const toggleColor = useCallback((color: string) => {
+    setEditorState(state => toggleBlockData(state, 'color', color));
+  }, []);
+
+  const setCustomFontSize = useCallback((size: number) => {
+    setEditorState(state => toggleBlockData(state, 'fontSize', `${size}px`));
+  }, []);
+
+  const insertText = useCallback((text: string) => {
+    const currentContent = editorState.getCurrentContent();
+    const selection = editorState.getSelection();
+    
+    // Create new content state with the inserted text
+    const newContent = Modifier.insertText(
+      currentContent,
+      selection,
+      text
+    );
+    
+    // Push the new content state with the correct change type
+    const newEditorState = EditorState.push(
+      editorState,
+      newContent,
+      'insert-characters'
+    );
+    
+    // Create a new selection at the end of the inserted text
+    const newSelection = newEditorState.getSelection().merge({
+      anchorOffset: selection.getAnchorOffset() + text.length,
+      focusOffset: selection.getFocusOffset() + text.length,
+    });
+    
+    // Force the new selection and set the editor state
+    setEditorState(EditorState.forceSelection(newEditorState, newSelection));
+  }, [editorState]);
+
+  const replaceText = useCallback((text: string) => {
+    const currentContent = editorState.getCurrentContent();
+    const selection = editorState.getSelection();
+    
+    // Select all content
+    const selectAll = selection.merge({
+      anchorOffset: 0,
+      focusOffset: currentContent.getPlainText().length,
+    });
+    
+    // Create new content state with the replaced text
+    const newContent = Modifier.replaceText(
+      currentContent,
+      selectAll,
+      text
+    );
+    
+    // Push the new content state with the correct change type
+    const newEditorState = EditorState.push(
+      editorState,
+      newContent,
+      'insert-characters'
+    );
+    
+    // Create a new selection at the end of the replaced text
+    const newSelection = newEditorState.getSelection().merge({
+      anchorOffset: text.length,
+      focusOffset: text.length,
+    });
+    
+    // Force the new selection and set the editor state
+    setEditorState(EditorState.forceSelection(newEditorState, newSelection));
+  }, [editorState]);
+
+  const handleAddToChat = useCallback((text: string) => {
+    // Only pass the trimmed text if it exists and we have a handler
+    const trimmedText = text.trim();
+    if (onAddToChat && trimmedText) {
+      onAddToChat(trimmedText);
+    }
+  }, [onAddToChat]);
+
+  return (
+    <EditorContext.Provider
+      value={{
+        editorState,
+        setEditorState,
+        handleKeyCommand,
+        handleBeforeInput,
+        toggleInlineStyle,
+        toggleBlockType,
+        toggleTextAlign,
+        toggleFontFamily,
+        toggleFontSize,
+        toggleColor,
+        setCustomFontSize,
+        insertText,
+        replaceText,
+        undo,
+        redo,
+        addToChat: handleAddToChat,
+      }}
+    >
+      {children}
+    </EditorContext.Provider>
+  );
+};
+
+const TextEditor = {
+  Provider: ({ children, onAddToChat }: { children: React.ReactNode; onAddToChat?: (text: string) => void }) => (
+    <ZoomProvider>
+      <EditorProvider onAddToChat={onAddToChat}>{children}</EditorProvider>
+    </ZoomProvider>
+  ),
+  Toolbar,
+  Content,
+};
+
+export default TextEditor; 
