@@ -536,6 +536,13 @@ const UploadContainer = styled.div`
   background-color: #FFFFFF;
 `;
 
+const UploadSection = styled.div`
+  border-top: 1px solid #E5E5E5;
+  padding: 1rem;
+  background-color: #FFFFFF;
+  margin-top: auto;
+`;
+
 const BUTTON_BASE_WIDTH = 180;
 const PANEL_ANIMATION_DURATION = 500; // 500ms to match our panel transition
 
@@ -985,13 +992,184 @@ const ChatInterface = forwardRef<
   );
 });
 
+const DirectoryTree = styled.div`
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.5rem;
+  font-size: 13px;
+  color: #2C2C2C;
+
+  &::-webkit-scrollbar {
+    width: 8px;
+    background: transparent;
+  }
+  
+  &::-webkit-scrollbar-thumb {
+    background-color: #D1D1D1;
+    border-radius: 4px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background-color: #F5F5F5;
+  }
+`;
+
+const DirectoryItem = styled.div<{ depth: number; isFolder?: boolean }>`
+  padding: 4px 8px 4px ${props => props.depth * 16 + 8}px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 4px;
+  user-select: none;
+
+  &:hover {
+    background-color: rgba(33, 150, 243, 0.05);
+  }
+
+  ${props => props.isFolder && `
+    font-weight: 500;
+  `}
+`;
+
+const FolderIcon = styled.span`
+  color: #757575;
+  font-size: 12px;
+`;
+
+const SelectFolderButton = styled.button`
+  width: 100%;
+  padding: 8px 12px;
+  background: white;
+  color: #2196F3;
+  border: 2px solid #2196F3;
+  border-radius: 4px;
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.2s ease;
+
+  &:hover {
+    background: rgba(33, 150, 243, 0.05);
+    transform: translateY(-1px);
+  }
+
+  &:active {
+    transform: translateY(1px);
+  }
+`;
+
+interface DirectoryEntry {
+  name: string;
+  type: 'file' | 'folder';
+  children?: DirectoryEntry[];
+}
+
 const DocumentUploader: React.FC<{
   onAddToChat?: (files: Array<{ name: string; content: string; type: string }>) => void;
 }> = ({ onAddToChat }) => {
   const [documents, setDocuments] = useState<Document[]>([]);
   const [isDragging, setIsDragging] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSelectFolder = async () => {
+    try {
+      // Create an input element for directory selection
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.webkitdirectory = true;
+      
+      input.onchange = (e) => {
+        const files = Array.from((e.target as HTMLInputElement).files || []);
+        const dirStructure: DirectoryEntry[] = [];
+        const pathMap = new Map<string, DirectoryEntry>();
+
+        files.forEach(file => {
+          const parts = file.webkitRelativePath.split('/');
+          let currentPath = '';
+          
+          parts.forEach((part, index) => {
+            const isLast = index === parts.length - 1;
+            currentPath = currentPath ? `${currentPath}/${part}` : part;
+            
+            if (!pathMap.has(currentPath)) {
+              const entry: DirectoryEntry = {
+                name: part,
+                type: isLast ? 'file' : 'folder',
+                children: isLast ? undefined : []
+              };
+              
+              pathMap.set(currentPath, entry);
+              
+              if (index === 0) {
+                dirStructure.push(entry);
+              } else {
+                const parentPath = parts.slice(0, index).join('/');
+                const parent = pathMap.get(parentPath);
+                if (parent && parent.children) {
+                  parent.children.push(entry);
+                }
+              }
+            }
+          });
+        });
+
+        setDirectory(dirStructure);
+      };
+
+      input.click();
+    } catch (error) {
+      console.error('Error selecting folder:', error);
+    }
+  };
+
+  const toggleFolder = (path: string) => {
+    setExpandedFolders(prev => {
+      const next = new Set(prev);
+      if (next.has(path)) {
+        next.delete(path);
+      } else {
+        next.add(path);
+      }
+      return next;
+    });
+  };
+
+  const renderDirectoryItem = (item: DirectoryEntry, depth: number = 0, path: string = '') => {
+    const currentPath = `${path}/${item.name}`;
+    const isExpanded = expandedFolders.has(currentPath);
+
+    return (
+      <React.Fragment key={currentPath}>
+        <DirectoryItem 
+          depth={depth}
+          isFolder={item.type === 'folder'}
+          onClick={() => item.type === 'folder' && toggleFolder(currentPath)}
+        >
+          <FolderIcon>
+            {item.type === 'folder' 
+              ? (isExpanded ? '📂' : '📁')
+              : item.name.endsWith('.tsx') 
+                ? '📄'
+                : item.name.endsWith('.html')
+                  ? '🌐'
+                  : '📄'}
+          </FolderIcon>
+          {item.name}
+        </DirectoryItem>
+        {item.type === 'folder' && isExpanded && item.children?.map(child =>
+          renderDirectoryItem(child, depth + 1, currentPath)
+        )}
+      </React.Fragment>
+    );
+  };
 
   const handleFiles = async (files: FileList) => {
     for (const file of Array.from(files)) {
@@ -1064,95 +1242,67 @@ const DocumentUploader: React.FC<{
     fileInputRef.current?.click();
   };
 
-  const getFileIcon = (fileName: string): string => {
-    const ext = fileName.split('.').pop()?.toLowerCase();
-    switch (ext) {
-      case 'pdf':
-        return '📄';
-      case 'doc':
-      case 'docx':
-        return '📝';
-      case 'txt':
-        return '📃';
-      case 'md':
-        return '📑';
-      default:
-        return '📄';
-    }
-  };
-
-  const filteredDocuments = documents.filter(doc =>
-    doc.name.toLowerCase().includes(searchQuery.toLowerCase())
-  );
-
   return (
-    <>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <DocumentHeader>
-        <SearchInput
-          type="text"
-          placeholder="Search documents..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-        />
+        <SelectFolderButton onClick={handleSelectFolder}>
+          📁 Select Folder
+        </SelectFolderButton>
       </DocumentHeader>
-      {documents.length > 0 ? (
-        <>
-          <FileViewerContainer>
-            <FileHeader>Files</FileHeader>
+      
+      {/* Directory Tree Section */}
+      <DirectoryTree>
+        {directory.length > 0 ? (
+          directory.map(item => renderDirectoryItem(item))
+        ) : (
+          <div style={{ padding: '1rem', color: '#757575', fontSize: '13px', textAlign: 'center' }}>
+            No folder selected
+          </div>
+        )}
+      </DirectoryTree>
+
+      {/* Upload Section */}
+      <UploadSection>
+        <FileViewerContainer>
+          {documents.length > 0 && (
             <FileList>
-              {filteredDocuments.map(doc => (
+              {documents.map(doc => (
                 <FileItem 
                   key={doc.id}
                   onClick={() => handleAddToChat(doc)}
                   title="Click to add to chat"
                 >
-                  <FileIcon>{getFileIcon(doc.name)}</FileIcon>
+                  <FileIcon>
+                    {doc.name.endsWith('.tsx') 
+                      ? '📄'
+                      : doc.name.endsWith('.html')
+                        ? '🌐'
+                        : '📄'}
+                  </FileIcon>
                   <FileName>{doc.name}</FileName>
                 </FileItem>
               ))}
             </FileList>
-          </FileViewerContainer>
-          <UploadContainer>
-            <input
-              type="file"
-              ref={fileInputRef}
-              style={{ display: 'none' }}
-              onChange={handleFileInput}
-              multiple
-            />
-            <UploadZone
-              isDragging={isDragging}
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-              onClick={handleUploadClick}
-            >
-              <UploadText>Drop files here or click to upload</UploadText>
-            </UploadZone>
-          </UploadContainer>
-        </>
-      ) : (
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-          <input
-            type="file"
-            ref={fileInputRef}
-            style={{ display: 'none' }}
-            onChange={handleFileInput}
-            multiple
-          />
-          <UploadZone
-            isDragging={isDragging}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
-            onClick={handleUploadClick}
-            style={{ flex: 1, margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-          >
-            <UploadText>Drop files here or click to upload</UploadText>
-          </UploadZone>
+          )}
+        </FileViewerContainer>
+        <input
+          type="file"
+          ref={fileInputRef}
+          style={{ display: 'none' }}
+          onChange={handleFileInput}
+          multiple
+        />
+        <UploadZone
+          isDragging={isDragging}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          onClick={handleUploadClick}
+        >
+          <UploadText>Drop files here or click to upload</UploadText>
+        </UploadZone>
+      </UploadSection>
     </div>
-      )}
-    </>
   );
 };
 
