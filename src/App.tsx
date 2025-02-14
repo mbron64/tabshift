@@ -284,6 +284,44 @@ const MessageContainer = styled.div<MessageContainerProps>`
   margin-bottom: 0.5rem;
 `;
 
+const FloatingApplyButton = styled.button`
+  position: absolute;
+  background: linear-gradient(120deg, #2196F3, #1565C0);
+  color: white;
+  border: none;
+  border-radius: 20px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: inherit;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: all 0.1s ease-out;
+  pointer-events: none;
+  gap: 4px;
+  font-weight: 500;
+
+  &.visible {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+
+  &:hover {
+    background: linear-gradient(120deg, #1E88E5, #0D47A1);
+    transform: translateY(-1px);
+  }
+
+  &:active {
+    transform: translateY(1px);
+  }
+`;
+
 const Message = styled.div<MessageProps>`
   padding: 0.8rem 1rem;
   background-color: ${props => props.isUser ? '#F8F9FA' : 'transparent'};
@@ -296,6 +334,8 @@ const Message = styled.div<MessageProps>`
   display: flex;
   flex-direction: column;
   gap: 8px;
+  position: relative;
+  user-select: text;
 `;
 
 const MessageActions = styled.div`
@@ -677,6 +717,9 @@ const ChatInterface = forwardRef<
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const editorContext = useContext(EditorContext);
+  const [selectionPosition, setSelectionPosition] = useState<{ top: number; left: number } | null>(null);
+  const [selectedText, setSelectedText] = useState('');
+  const [activeMessageId, setActiveMessageId] = useState<number | null>(null);
 
   // Reset input value when initialInputValue changes
   useEffect(() => {
@@ -701,6 +744,7 @@ const ChatInterface = forwardRef<
     // Initialize OpenAI client
     const apiKey = process.env.REACT_APP_OPENAI_API_KEY;
     console.log('API Key available:', !!apiKey);
+    console.log('API Key length:', apiKey?.length);
     
     if (apiKey) {
       try {
@@ -711,6 +755,7 @@ const ChatInterface = forwardRef<
         console.log('OpenAI client initialized successfully');
       } catch (error) {
         console.error('Error initializing OpenAI client:', error);
+        console.error('Error details:', JSON.stringify(error, null, 2));
       }
     } else {
       console.error('OpenAI API key not found in environment variables');
@@ -766,6 +811,7 @@ const ChatInterface = forwardRef<
 
     try {
       console.log('Sending request to OpenAI...');
+      console.log('OpenAI client exists:', !!openai.current);
       
       // Prepare the message content including file attachments
       let messageContent = trimmedInput;
@@ -785,7 +831,7 @@ const ChatInterface = forwardRef<
           })),
           { role: 'user', content: messageContent }
         ],
-        model: "gpt-4o",
+        model: "gpt-4",
         temperature: 0.7
       });
 
@@ -801,6 +847,7 @@ const ChatInterface = forwardRef<
       setMessages(prev => [...prev, aiMessage]);
     } catch (error) {
       console.error('Error calling OpenAI:', error);
+      console.error('Full error details:', JSON.stringify(error, null, 2));
       const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
       const aiMessage: ChatMessage = {
         id: messages.length + 2,
@@ -905,12 +952,44 @@ const ChatInterface = forwardRef<
     setInputValue(newValue);
   };
 
+  const handleTextSelection = (messageId: number) => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) {
+      setSelectedText('');
+      setActiveMessageId(null);
+      return;
+    }
+
+    const text = selection.toString().trim();
+    if (!text) {
+      setSelectedText('');
+      setActiveMessageId(null);
+      return;
+    }
+
+    setSelectedText(text);
+    setActiveMessageId(messageId);
+  };
+
+  const handleApplySelection = () => {
+    if (selectedText && editorContext) {
+      editorContext.insertText(selectedText);
+      // Clear selection after applying
+      window.getSelection()?.removeAllRanges();
+      setSelectedText('');
+      setActiveMessageId(null);
+    }
+  };
+
   return (
     <ChatContainer data-has-messages={messages.length > 0}>
       <ChatMessages>
         {messages.map(message => (
           <MessageContainer key={message.id} isUser={message.isUser}>
-            <Message isUser={message.isUser}>
+            <Message 
+              isUser={message.isUser}
+              onMouseUp={() => !message.isUser && handleTextSelection(message.id)}
+            >
               {message.attachments && message.attachments.length > 0 && (
                 <AttachedFilesList>
                   {message.attachments.map((file, index) => (
@@ -924,14 +1003,17 @@ const ChatInterface = forwardRef<
             </Message>
             {!message.isUser && (
               <MessageActions>
-                <ActionButton onClick={() => handleApply(message.text, 'direct')}>
-                  Apply
-                </ActionButton>
-                <ActionButton onClick={() => handleApply(message.text, 'edit')}>
-                  Apply with edits
-                </ActionButton>
                 <ActionButton onClick={() => handleApply(message.text, 'insert')}>
                   Insert at cursor
+                </ActionButton>
+                <ActionButton 
+                  onClick={handleApplySelection}
+                  style={{ 
+                    color: activeMessageId === message.id && selectedText ? '#1565C0' : '#2196F3',
+                    fontWeight: activeMessageId === message.id && selectedText ? '600' : '500'
+                  }}
+                >
+                  {activeMessageId === message.id && selectedText ? 'Apply Selection' : 'Highlight to select'}
                 </ActionButton>
               </MessageActions>
             )}
