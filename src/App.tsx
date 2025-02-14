@@ -546,9 +546,36 @@ const FileItem = styled.div`
   align-items: center;
   gap: 0.5rem;
   transition: background-color 0.2s ease;
+  position: relative;
 
   &:hover {
     background-color: rgba(33, 150, 243, 0.05);
+  }
+
+  button {
+    background: none;
+    border: none;
+    color: #666;
+    font-size: 14px;
+    padding: 4px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    opacity: 0;
+    transition: opacity 0.2s ease;
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+
+    &:hover {
+      opacity: 1;
+      color: #333;
+    }
+  }
+
+  &:hover button {
+    opacity: 0.6;
   }
 `;
 
@@ -583,7 +610,7 @@ const UploadSection = styled.div`
   margin-top: auto;
 `;
 
-const BUTTON_BASE_WIDTH = 180;
+const BUTTON_BASE_WIDTH = 240;
 const PANEL_ANIMATION_DURATION = 500; // 500ms to match our panel transition
 
 const SourcesToggleTab = styled.button<{ isOpen: boolean; width: number }>`
@@ -665,6 +692,23 @@ const AttachedFile = styled.div`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  button {
+    background: none;
+    border: none;
+    color: #666;
+    font-size: 14px;
+    padding: 0 0 0 4px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    opacity: 0.6;
+    transition: opacity 0.2s ease;
+
+    &:hover {
+      opacity: 1;
+    }
   }
 `;
 
@@ -823,7 +867,6 @@ const ChatInterface = forwardRef<
       const completion = await openai.current.chat.completions.create({
         messages: [
           { role: 'system', content: 'You are a skilled writer and creative professional who can write any type of content. You excel at crafting compelling narratives, clear explanations, and engaging content across various formats including essays, articles, stories, reports, and business documents. You write in a clear, engaging style while adapting your tone and approach to match the desired format and audience. You can generate original content, continue existing pieces, or rewrite/revise text to improve it. When asked to write something, you provide complete, polished content ready for use. You also understand context and can maintain consistency with existing material when adding or modifying content.' },
-          // Only include the last 10 messages to reduce context size
           ...messages.slice(-10).map(msg => ({
             role: msg.isUser ? 'user' as const : 'assistant' as const,
             content: msg.text + (msg.attachments ? '\n\nAttached files:\n' + 
@@ -831,7 +874,7 @@ const ChatInterface = forwardRef<
           })),
           { role: 'user', content: messageContent }
         ],
-        model: "gpt-4",
+        model: "gpt-4o",
         temperature: 0.7
       });
 
@@ -981,6 +1024,10 @@ const ChatInterface = forwardRef<
     }
   };
 
+  const handleRemoveFile = (indexToRemove: number) => {
+    setAttachedFiles(prev => prev.filter((_, index) => index !== indexToRemove));
+  };
+
   return (
     <ChatContainer data-has-messages={messages.length > 0}>
       <ChatMessages>
@@ -995,6 +1042,13 @@ const ChatInterface = forwardRef<
                   {message.attachments.map((file, index) => (
                     <AttachedFile key={index}>
                       <span>{file.name}</span>
+                      <button 
+                        type="button" 
+                        onClick={() => handleRemoveFile(index)}
+                        title="Remove file"
+                      >
+                        ×
+                      </button>
                     </AttachedFile>
                   ))}
                 </AttachedFilesList>
@@ -1053,6 +1107,13 @@ const ChatInterface = forwardRef<
                 {attachedFiles.map((file, index) => (
                   <AttachedFile key={index}>
                     <span>{file.name}</span>
+                    <button 
+                      type="button" 
+                      onClick={() => handleRemoveFile(index)}
+                      title="Remove file"
+                    >
+                      ×
+                    </button>
                   </AttachedFile>
                 ))}
               </AttachedFilesList>
@@ -1324,49 +1385,15 @@ const DocumentUploader: React.FC<{
     fileInputRef.current?.click();
   };
 
+  const handleRemoveDocument = (docId: string, e: React.MouseEvent) => {
+    e.stopPropagation(); // Prevent triggering the FileItem click
+    setDocuments(prev => prev.filter(doc => doc.id !== docId));
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <DocumentHeader>
-        <SelectFolderButton onClick={handleSelectFolder}>
-          📁 Select Folder
-        </SelectFolderButton>
-      </DocumentHeader>
-      
-      {/* Directory Tree Section */}
-      <DirectoryTree>
-        {directory.length > 0 ? (
-          directory.map(item => renderDirectoryItem(item))
-        ) : (
-          <div style={{ padding: '1rem', color: '#757575', fontSize: '13px', textAlign: 'center' }}>
-            No folder selected
-          </div>
-        )}
-      </DirectoryTree>
-
-      {/* Upload Section */}
-      <UploadSection>
-        <FileViewerContainer>
-          {documents.length > 0 && (
-            <FileList>
-              {documents.map(doc => (
-                <FileItem 
-                  key={doc.id}
-                  onClick={() => handleAddToChat(doc)}
-                  title="Click to add to chat"
-                >
-                  <FileIcon>
-                    {doc.name.endsWith('.tsx') 
-                      ? '📄'
-                      : doc.name.endsWith('.html')
-                        ? '🌐'
-                        : '📄'}
-                  </FileIcon>
-                  <FileName>{doc.name}</FileName>
-                </FileItem>
-              ))}
-            </FileList>
-          )}
-        </FileViewerContainer>
+      {/* Upload Section at the top */}
+      <UploadSection style={{ borderTop: 'none', marginTop: 0 }}>
         <input
           type="file"
           ref={fileInputRef}
@@ -1384,6 +1411,54 @@ const DocumentUploader: React.FC<{
           <UploadText>Drop files here or click to upload</UploadText>
         </UploadZone>
       </UploadSection>
+
+      {/* Select Folder Button */}
+      <DocumentHeader style={{ borderTop: '1px solid #E5E5E5' }}>
+        <SelectFolderButton onClick={handleSelectFolder}>
+          📁 Select Folder
+        </SelectFolderButton>
+      </DocumentHeader>
+      
+      {/* Directory Tree Section */}
+      <DirectoryTree>
+        {directory.length > 0 ? (
+          directory.map(item => renderDirectoryItem(item))
+        ) : (
+          <div style={{ padding: '1rem', color: '#757575', fontSize: '13px', textAlign: 'center' }}>
+            No folder selected
+          </div>
+        )}
+      </DirectoryTree>
+
+      {/* File List Section */}
+      {documents.length > 0 && (
+        <FileViewerContainer>
+          <FileList>
+            {documents.map(doc => (
+              <FileItem 
+                key={doc.id}
+                onClick={() => handleAddToChat(doc)}
+                title="Click to add to chat"
+              >
+                <FileIcon>
+                  {doc.name.endsWith('.tsx') 
+                    ? '📄'
+                    : doc.name.endsWith('.html')
+                      ? '🌐'
+                      : '📄'}
+                </FileIcon>
+                <FileName>{doc.name}</FileName>
+                <button
+                  onClick={(e) => handleRemoveDocument(doc.id, e)}
+                  title="Remove file"
+                >
+                  ×
+                </button>
+              </FileItem>
+            ))}
+          </FileList>
+        </FileViewerContainer>
+      )}
     </div>
   );
 };

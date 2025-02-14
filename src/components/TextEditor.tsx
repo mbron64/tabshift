@@ -1,8 +1,10 @@
 import React, { useState, useCallback, createContext, useContext, useRef, useEffect } from 'react';
-import { Editor, EditorState, RichUtils, Modifier, ContentBlock, getDefaultKeyBinding, getVisibleSelectionRect } from 'draft-js';
+import { Editor, EditorState, RichUtils, Modifier, ContentBlock, getDefaultKeyBinding, getVisibleSelectionRect, SelectionState } from 'draft-js';
 import { Map as ImmutableMap } from 'immutable';
 import styled from '@emotion/styled';
 import 'draft-js/dist/Draft.css';
+import OpenAI from 'openai';
+import debounce from 'lodash/debounce';
 
 type BlockDataKey = 'textAlign' | 'fontFamily' | 'fontSize' | 'color';
 
@@ -11,6 +13,12 @@ interface BlockData {
   fontFamily?: string;
   fontSize?: string;
   color?: string;
+}
+
+interface Suggestion {
+  text: string;
+  startOffset: number;
+  endOffset: number;
 }
 
 export interface EditorContextType {
@@ -30,6 +38,8 @@ export interface EditorContextType {
   undo: () => void;
   redo: () => void;
   addToChat?: (text: string) => void;
+  suggestion: Suggestion | null;
+  setSuggestion: (suggestion: Suggestion | null) => void;
 }
 
 interface ZoomContextType {
@@ -46,11 +56,27 @@ export const EditorContext = createContext<EditorContextType | null>(null);
 const ZoomContext = createContext<ZoomContextType | null>(null);
 
 const EditorContainer = styled.div<{ zoom: number }>`
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+
   .DraftEditor-root {
     min-height: 300px;
+    height: 100%;
     transform: scale(${props => props.zoom});
     transform-origin: top left;
     width: ${props => 100 / props.zoom}%;
+    cursor: text;
+  }
+
+  .DraftEditor-editorContainer {
+    min-height: inherit;
+    height: 100%;
+  }
+
+  .public-DraftEditor-content {
+    min-height: inherit;
+    height: 100%;
   }
   
   .text-left {
@@ -527,6 +553,23 @@ const CountBadge = styled.div`
   align-items: center;
   gap: 4px;
   height: 24px;
+`;
+
+const InlineSuggestion = styled.span`
+  opacity: 0.5;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+  position: relative;
+  padding: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  word-break: break-word;
+  color: #666;
+  display: inline;
 `;
 
 const Toolbar: React.FC<ToolbarProps> = ({ 
@@ -1093,86 +1136,322 @@ const Content: React.FC = () => {
   const context = useContext(EditorContext);
   if (!context) throw new Error('Content must be used within EditorProvider');
   
-  const { editorState, setEditorState, handleKeyCommand, handleBeforeInput, addToChat } = context;
+  const { editorState, setEditorState, handleBeforeInput, suggestion, setSuggestion, addToChat } = context;
   const editorRef = useRef<Editor>(null);
+  const openaiRef = useRef<OpenAI>();
+  const [isRequesting, setIsRequesting] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const [buttonPosition, setButtonPosition] = useState<{ top: number; left: number } | null>(null);
+  const [selectedText, setSelectedText] = useState('');
 
-  const updateButtonPosition = useCallback(() => {
+  // Add click handler for the container
+  const handleContainerClick = useCallback((e: React.MouseEvent) => {
+    if (editorRef.current && e.target === containerRef.current) {
+      editorRef.current.focus();
+      // Move cursor to end of text when clicking empty area
+      const content = editorState.getCurrentContent();
+      const lastBlock = content.getLastBlock();
+      const lastBlockKey = lastBlock.getKey();
+      const lastBlockLength = lastBlock.getLength();
+      
+      const selection = SelectionState.createEmpty(lastBlockKey).merge({
+        anchorOffset: lastBlockLength,
+        focusOffset: lastBlockLength,
+      });
+      
+      const newState = EditorState.forceSelection(editorState, selection);
+      setEditorState(newState);
+    }
+  }, [editorState, setEditorState]);
+
+  // Add selection change handler
+  const handleSelectionChange = useCallback(() => {
     const selection = window.getSelection();
-    const editorElement = editorRef.current?.editor;
-    
-    // Show button as soon as text selection starts
-    if (!selection || !editorElement || !selection.toString()) {
+    if (!selection || selection.isCollapsed || !containerRef.current) {
       setButtonPosition(null);
+      setSelectedText('');
+      return;
+    }
+
+    const text = selection.toString().trim();
+    if (!text) {
+      setButtonPosition(null);
+      setSelectedText('');
       return;
     }
 
     const range = selection.getRangeAt(0);
     const rect = range.getBoundingClientRect();
-    const editorRect = editorElement.getBoundingClientRect();
+    const containerRect = containerRef.current.getBoundingClientRect();
 
     setButtonPosition({
-      top: rect.bottom - editorRect.top + 8,
-      left: rect.left + (rect.width / 2) - editorRect.left
+      top: rect.bottom - containerRect.top + 8,
+      left: rect.left + (rect.width / 2) - containerRect.left
     });
+    setSelectedText(text);
   }, []);
 
-  const handleChange = useCallback((newState: EditorState) => {
-    setEditorState(newState);
-    updateButtonPosition();
-  }, [setEditorState, updateButtonPosition]);
+  // Add effect to listen for selection changes
+  useEffect(() => {
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => document.removeEventListener('selectionchange', handleSelectionChange);
+  }, [handleSelectionChange]);
 
   useEffect(() => {
-    document.addEventListener('selectionchange', updateButtonPosition);
-    return () => document.removeEventListener('selectionchange', updateButtonPosition);
-  }, [updateButtonPosition]);
-
-  const handleAddToChat = useCallback(() => {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || !addToChat) return;
-
-    // Get the selected text directly from the window selection
-    const text = selection.toString().trim();
-    if (text && addToChat) {
-      addToChat(text);
-      // Clear the selection after adding to chat
-      selection.removeAllRanges();
-      setButtonPosition(null);
+    // Initialize OpenAI client
+    const apiKey = process.env.REACT_APP_OPENAI_API_KEY;
+    if (apiKey) {
+      openaiRef.current = new OpenAI({
+        apiKey,
+        dangerouslyAllowBrowser: true
+      });
     }
-  }, [addToChat]);
-
-  const handleMouseUp = useCallback(() => {
-    // Clear button position when mouse is released
-    setButtonPosition(null);
   }, []);
+
+  const getCompletionSuggestion = async (text: string, cursorPosition: number) => {
+    if (!openaiRef.current || isRequesting) return;
+
+    try {
+      setIsRequesting(true);
+      const completion = await openaiRef.current.chat.completions.create({
+        model: "gpt-4o",
+        messages: [
+          {
+            role: "system",
+            content: "You are an intelligent text completion system. Complete the user's text naturally and concisely. Provide only the completion text, no explanations or error messages."
+          },
+          {
+            role: "user",
+            content: `Complete this text naturally (respond with ONLY the completion): ${text}`
+          }
+        ],
+        max_tokens: 50,
+        temperature: 0.7,
+        stream: false
+      });
+
+      const suggestionText = completion.choices[0]?.message?.content || "";
+      
+      if (suggestionText && 
+          !suggestionText.toLowerCase().includes('error') &&
+          !suggestionText.toLowerCase().includes('sorry') &&
+          !suggestionText.toLowerCase().includes('provide') &&
+          !suggestionText.toLowerCase().includes('help') &&
+          !suggestionText.toLowerCase().includes('assist')) {
+        
+        const hasSpaceBeforeCursor = text.charAt(cursorPosition - 1) === ' ';
+        const processedSuggestion = hasSpaceBeforeCursor ? 
+          suggestionText.replace(/^\s+/, '') : 
+          (suggestionText.startsWith(' ') ? suggestionText : ' ' + suggestionText);
+        
+        setSuggestion({
+          text: processedSuggestion,
+          startOffset: cursorPosition,
+          endOffset: cursorPosition + processedSuggestion.length
+        });
+      }
+    } catch (error) {
+      console.error('Error getting completion:', error);
+    } finally {
+      setIsRequesting(false);
+    }
+  };
+
+  const debouncedGetSuggestion = useCallback(
+    debounce(getCompletionSuggestion, 300),
+    []
+  );
+
+  const handleEditorChange = (newState: EditorState) => {
+    const selection = newState.getSelection();
+    const content = newState.getCurrentContent();
+    const block = content.getBlockForKey(selection.getStartKey());
+    const text = block.getText();
+    const cursorPosition = selection.getStartOffset();
+    const isAtEndOfBlock = cursorPosition === text.length;
+    const isLastBlock = block.getKey() === content.getLastBlock().getKey();
+
+    // Check if we've moved to a new block (e.g., by hitting enter)
+    const oldSelection = editorState.getSelection();
+    const hasBlockChanged = selection.getStartKey() !== oldSelection.getStartKey();
+
+    // Clear suggestion if:
+    // 1. Cursor is not at end of block, or
+    // 2. We're not in the last block, or
+    // 3. We've moved to a new block
+    if (!isAtEndOfBlock || !isLastBlock || hasBlockChanged) {
+      setSuggestion(null);
+      setEditorState(newState);
+      return;
+    }
+
+    if (suggestion && text.slice(suggestion.startOffset) !== suggestion.text.slice(0, text.length - suggestion.startOffset)) {
+      setSuggestion(null);
+    }
+
+    if (isAtEndOfBlock && isLastBlock && (!suggestion || text.length <= suggestion.startOffset)) {
+      debouncedGetSuggestion(text, cursorPosition);
+    }
+
+    setEditorState(newState);
+    handleSelectionChange();
+  };
+
+  const handleEditorKeyCommand = (command: string, state: EditorState) => {
+    if (command === 'tab' && suggestion) {
+      // Accept the suggestion
+      const content = state.getCurrentContent();
+      const selection = state.getSelection();
+      const block = content.getBlockForKey(selection.getStartKey());
+      const text = block.getText();
+      const cursorPosition = selection.getStartOffset();
+
+      // Check if there's already a space before the cursor
+      const hasSpaceBeforeCursor = text.charAt(cursorPosition - 1) === ' ';
+      
+      // Process the suggestion text based on existing spaces
+      const processedSuggestion = hasSpaceBeforeCursor ? 
+        suggestion.text.replace(/^\s+/, '') : // Remove leading spaces if there's already a space
+        (suggestion.text.startsWith(' ') ? suggestion.text : ' ' + suggestion.text); // Add space if needed
+      
+      const newContent = Modifier.insertText(
+        content,
+        selection,
+        processedSuggestion
+      );
+
+      const newState = EditorState.push(
+        state,
+        newContent,
+        'insert-characters'
+      );
+
+      setEditorState(newState);
+      setSuggestion(null);
+      return 'handled';
+    }
+
+    return 'not-handled';
+  };
+
+  const keyBindingFn = (e: React.KeyboardEvent): string | null => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      return 'tab';
+    }
+    return getDefaultKeyBinding(e);
+  };
 
   return (
     <EditorContainer zoom={1}>
-      <Editor
-        ref={editorRef}
-        editorState={editorState}
-        onChange={handleChange}
-        handleKeyCommand={handleKeyCommand}
-        handleBeforeInput={handleBeforeInput}
-        placeholder="Start typing..."
-      />
-      {buttonPosition && (
-        <FloatingButton
-          style={{
-            top: `${buttonPosition.top}px`,
-            left: `${buttonPosition.left}px`,
-          }}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            handleAddToChat();
-          }}
-          onMouseUp={handleMouseUp}
-          className="visible"
-          title="Add to Chat"
-        >
-          Add to Chat
-        </FloatingButton>
-      )}
+      <div 
+        ref={containerRef}
+        style={{ 
+          position: 'relative',
+          minHeight: 'inherit',
+          height: '100%',
+          cursor: 'text',
+          display: 'flex',
+          flexDirection: 'column'
+        }}
+        onClick={handleContainerClick}
+      >
+        <Editor
+          ref={editorRef}
+          editorState={editorState}
+          onChange={handleEditorChange}
+          handleKeyCommand={handleEditorKeyCommand}
+          keyBindingFn={keyBindingFn}
+          placeholder="Start typing..."
+        />
+        {buttonPosition && selectedText && addToChat && (
+          <FloatingButton
+            className="visible"
+            style={{
+              position: 'absolute',
+              top: buttonPosition.top,
+              left: buttonPosition.left
+            }}
+            onClick={() => {
+              addToChat(selectedText);
+              window.getSelection()?.removeAllRanges();
+              setButtonPosition(null);
+              setSelectedText('');
+            }}
+          >
+            Add to chat
+          </FloatingButton>
+        )}
+        {suggestion && (
+          <div
+            className="DraftEditor-root"
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              pointerEvents: 'none',
+              overflow: 'hidden'
+            }}
+          >
+            <div className="DraftEditor-editorContainer">
+              <div className="public-DraftEditor-content" style={{ minHeight: 'inherit', height: '100%' }}>
+                <div 
+                  style={{ 
+                    position: 'relative',
+                    whiteSpace: 'pre-wrap',
+                    wordWrap: 'break-word',
+                    wordBreak: 'break-word',
+                    width: '100%'
+                  }}
+                >
+                  {(() => {
+                    const blocks: JSX.Element[] = [];
+                    const blockMap = editorState.getCurrentContent().getBlockMap();
+                    const currentKey = editorState.getSelection().getStartKey();
+                    
+                    // Get block keys in order
+                    const blockKeys: string[] = [];
+                    blockMap.forEach((_, key) => {
+                      if (key) blockKeys.push(key);
+                    });
+                    const currentBlockIndex = blockKeys.indexOf(currentKey);
+                    
+                    blockMap.forEach((block, key) => {
+                      if (!block || !key) return;
+                      
+                      const isCurrentBlock = key === currentKey;
+                      const blockIndex = blockKeys.indexOf(key);
+                      
+                      blocks.push(
+                        <div key={key} style={{ position: 'relative' }}>
+                          <span style={{ visibility: 'hidden' }}>
+                            {block.getText() || '\n'}
+                          </span>
+                          {isCurrentBlock && (
+                            <InlineSuggestion>
+                              {suggestion.text}
+                            </InlineSuggestion>
+                          )}
+                          {/* Add empty lines for blocks between the last non-empty block and current block */}
+                          {isCurrentBlock && blockIndex > 0 && block.getText() === '' && (
+                            Array.from({ length: blockIndex - currentBlockIndex }).map((_, i) => (
+                              <div key={`empty-${i}`} style={{ height: '1.5em' }} />
+                            ))
+                          )}
+                        </div>
+                      );
+                    });
+                    
+                    return blocks;
+                  })()}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     </EditorContainer>
   );
 };
@@ -1203,6 +1482,7 @@ const EditorProvider: React.FC<{
   onAddToChat?: (text: string) => void;
 }> = ({ children, onAddToChat }) => {
   const [editorState, setEditorState] = useState(() => EditorState.createEmpty());
+  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
 
   const undo = useCallback(() => {
     const undoStack = editorState.getUndoStack();
@@ -1374,6 +1654,8 @@ const EditorProvider: React.FC<{
         undo,
         redo,
         addToChat: handleAddToChat,
+        suggestion,
+        setSuggestion,
       }}
     >
       {children}
