@@ -750,9 +750,8 @@ const ChatInterface = forwardRef<
   useEffect(() => {
     if (initialInputValue) {
       setInputValue(prev => {
-        const currentText = prev.trim();
+        const currentText = prev || '';
         const newText = initialInputValue.trim();
-        // If there's existing text, append the new text with a space or newline
         return currentText ? `${currentText}\n${newText}` : newText;
       });
     }
@@ -812,19 +811,6 @@ const ChatInterface = forwardRef<
       console.error('OpenAI API key not found in environment variables');
     }
   }, []);
-
-  useEffect(() => {
-    if (initialInputValue) {
-      setInputValue(initialInputValue);
-      // Ensure the chat input is focused and cursor is at the end
-      requestAnimationFrame(() => {
-        if (chatInputRef.current) {
-          chatInputRef.current.focus();
-          chatInputRef.current.setSelectionRange(initialInputValue.length, initialInputValue.length);
-        }
-      });
-    }
-  }, [initialInputValue]);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1557,15 +1543,8 @@ const App: React.FC = () => {
       setIsPanelOpen(true);
     }
     
-    // Set the new text as the chat input value
+    // Simply pass the new text to be added
     setChatInputValue(text);
-
-    // Clear the chat input value state after a short delay
-    // This ensures the text is properly processed by ChatInterface
-    // before we reset the state for the next addition
-    setTimeout(() => {
-      setChatInputValue('');
-    }, 200); // Increased delay to ensure proper state updates
   };
 
   const handleAddFilesToChat = (files: Array<{ name: string; content: string; type: string }>) => {
