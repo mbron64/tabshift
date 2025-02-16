@@ -53,14 +53,25 @@ const ResizeHandle = styled.div`
   }
 `;
 
-const MainContent = styled.div<{ isPanelOpen: boolean; isSourcesOpen: boolean }>`
+const MainContent = styled.div<{ 
+  isPanelOpen: boolean; 
+  isSourcesOpen: boolean;
+}>`
   flex: 1;
   display: flex;
   overflow: hidden;
   position: relative;
+  gap: 0;
 `;
 
-const EditorContainer = styled.main`
+interface EditorContainerProps {
+  isPanelOpen: boolean;
+  rightPanelWidth: number;
+  isSourcesOpen: boolean;
+  leftPanelWidth: number;
+}
+
+const EditorContainer = styled.main<EditorContainerProps>`
   flex: 1;
   display: flex;
   justify-content: center;
@@ -69,6 +80,9 @@ const EditorContainer = styled.main`
   position: relative;
   -ms-overflow-style: none;  /* IE and Edge */
   scrollbar-width: none;  /* Firefox */
+  transition: margin 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+  margin-right: ${props => props.isPanelOpen ? `${-props.rightPanelWidth / 2}px` : '0'};
+  margin-left: ${props => props.isSourcesOpen ? `${-props.leftPanelWidth / 2}px` : '0'};
   
   &::-webkit-scrollbar {
     display: none;  /* Chrome, Safari and Opera */
@@ -1588,7 +1602,13 @@ const App: React.FC = () => {
               />
             )}
           </SourcesPanel>
-          <EditorContainer ref={editorContainerRef}>
+          <EditorContainer 
+            ref={editorContainerRef} 
+            isPanelOpen={isPanelOpen} 
+            rightPanelWidth={rightPanelWidth}
+            isSourcesOpen={isSourcesOpen}
+            leftPanelWidth={leftPanelWidth}
+          >
             <EditorWrapper>
               <TextEditor.Content />
             </EditorWrapper>
