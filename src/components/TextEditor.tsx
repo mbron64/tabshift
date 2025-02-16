@@ -1144,58 +1144,60 @@ const Content: React.FC = () => {
   const [buttonPosition, setButtonPosition] = useState<{ top: number; left: number } | null>(null);
   const [selectedText, setSelectedText] = useState('');
 
-  // Add click handler for the container
-  const handleContainerClick = useCallback((e: React.MouseEvent) => {
-    if (editorRef.current && e.target === containerRef.current) {
-      editorRef.current.focus();
-      // Move cursor to end of text when clicking empty area
-      const content = editorState.getCurrentContent();
-      const lastBlock = content.getLastBlock();
-      const lastBlockKey = lastBlock.getKey();
-      const lastBlockLength = lastBlock.getLength();
-      
-      const selection = SelectionState.createEmpty(lastBlockKey).merge({
-        anchorOffset: lastBlockLength,
-        focusOffset: lastBlockLength,
-      });
-      
-      const newState = EditorState.forceSelection(editorState, selection);
-      setEditorState(newState);
-    }
-  }, [editorState, setEditorState]);
-
-  // Add selection change handler
+  // Update selection handling
   const handleSelectionChange = useCallback(() => {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || !containerRef.current) {
+    const selection = editorState.getSelection();
+    if (selection.isCollapsed() || !containerRef.current) {
       setButtonPosition(null);
       setSelectedText('');
       return;
     }
 
-    const text = selection.toString().trim();
+    const content = editorState.getCurrentContent();
+    const block = content.getBlockForKey(selection.getStartKey());
+    const text = block.getText().slice(selection.getStartOffset(), selection.getEndOffset()).trim();
+
     if (!text) {
       setButtonPosition(null);
       setSelectedText('');
       return;
     }
 
-    const range = selection.getRangeAt(0);
-    const rect = range.getBoundingClientRect();
-    const containerRect = containerRef.current.getBoundingClientRect();
-
-    setButtonPosition({
-      top: rect.bottom - containerRect.top + 8,
-      left: rect.left + (rect.width / 2) - containerRect.left
-    });
-    setSelectedText(text);
-  }, []);
+    // Get selection coordinates using Draft.js utility
+    const selectionRect = getVisibleSelectionRect(window);
+    if (selectionRect && containerRef.current) {
+      const containerRect = containerRef.current.getBoundingClientRect();
+      setButtonPosition({
+        top: selectionRect.bottom - containerRect.top + 8,
+        left: selectionRect.left + (selectionRect.width / 2) - containerRect.left
+      });
+      setSelectedText(text);
+    }
+  }, [editorState]);
 
   // Add effect to listen for selection changes
   useEffect(() => {
-    document.addEventListener('selectionchange', handleSelectionChange);
-    return () => document.removeEventListener('selectionchange', handleSelectionChange);
-  }, [handleSelectionChange]);
+    handleSelectionChange();
+  }, [handleSelectionChange, editorState]);
+
+  // Update floating button click handler
+  const handleFloatingButtonClick = useCallback(() => {
+    if (selectedText && addToChat) {
+      addToChat(selectedText);
+      
+      // Clear selection using Draft.js
+      const selection = editorState.getSelection();
+      const newSelection = selection.merge({
+        anchorOffset: selection.getEndOffset(),
+        focusOffset: selection.getEndOffset(),
+      });
+      setEditorState(EditorState.forceSelection(editorState, newSelection));
+      
+      // Reset button state
+      setButtonPosition(null);
+      setSelectedText('');
+    }
+  }, [selectedText, addToChat, editorState, setEditorState]);
 
   useEffect(() => {
     // Initialize OpenAI client
@@ -1354,7 +1356,7 @@ const Content: React.FC = () => {
           display: 'flex',
           flexDirection: 'column'
         }}
-        onClick={handleContainerClick}
+        onClick={handleSelectionChange}
       >
         <Editor
           ref={editorRef}
@@ -1372,12 +1374,7 @@ const Content: React.FC = () => {
               top: buttonPosition.top,
               left: buttonPosition.left
             }}
-            onClick={() => {
-              addToChat(selectedText);
-              window.getSelection()?.removeAllRanges();
-              setButtonPosition(null);
-              setSelectedText('');
-            }}
+            onClick={handleFloatingButtonClick}
           >
             Add to chat
           </FloatingButton>

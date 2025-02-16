@@ -745,7 +745,19 @@ const ChatInterface = forwardRef<
   { addFilesToMessage: (files: Array<{ name: string; content: string; type: string }>) => void },
   ChatInterfaceProps
 >(({ messages, setMessages, initialInputValue = '', autoFocus = false }, ref) => {
-  const [inputValue, setInputValue] = useState(initialInputValue);
+  const [inputValue, setInputValue] = useState('');
+  
+  useEffect(() => {
+    if (initialInputValue) {
+      setInputValue(prev => {
+        const currentText = prev.trim();
+        const newText = initialInputValue.trim();
+        // If there's existing text, append the new text with a space or newline
+        return currentText ? `${currentText}\n${newText}` : newText;
+      });
+    }
+  }, [initialInputValue]);
+
   const [isTyping, setIsTyping] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState('');
@@ -764,11 +776,6 @@ const ChatInterface = forwardRef<
   const [selectionPosition, setSelectionPosition] = useState<{ top: number; left: number } | null>(null);
   const [selectedText, setSelectedText] = useState('');
   const [activeMessageId, setActiveMessageId] = useState<number | null>(null);
-
-  // Reset input value when initialInputValue changes
-  useEffect(() => {
-    setInputValue(initialInputValue);
-  }, [initialInputValue]);
 
   const addFilesToMessage = useCallback((files: Array<{ name: string; content: string; type: string }>) => {
     setAttachedFiles(prev => [...prev, ...files]);
@@ -1550,15 +1557,15 @@ const App: React.FC = () => {
       setIsPanelOpen(true);
     }
     
-    // Append the new text to the existing chat input value, respecting the current state
-    setChatInputValue(prev => {
-      // If the previous value was manually cleared or is empty, just use the new text
-      if (!prev.trim()) {
-        return text;
-      }
-      // Otherwise append with a newline
-      return prev + '\n' + text;
-    });
+    // Set the new text as the chat input value
+    setChatInputValue(text);
+
+    // Clear the chat input value state after a short delay
+    // This ensures the text is properly processed by ChatInterface
+    // before we reset the state for the next addition
+    setTimeout(() => {
+      setChatInputValue('');
+    }, 200); // Increased delay to ensure proper state updates
   };
 
   const handleAddFilesToChat = (files: Array<{ name: string; content: string; type: string }>) => {
@@ -1572,7 +1579,7 @@ const App: React.FC = () => {
     <TextEditor.Provider onAddToChat={handleAddToChat}>
       <AppContainer>
         <Header>
-          <HeaderTitle>Keystroke</HeaderTitle>
+          <HeaderTitle>TabShift</HeaderTitle>
           <TextEditor.Toolbar 
             onTogglePanel={handleAIToggle}
             isPanelOpen={isPanelOpen}
