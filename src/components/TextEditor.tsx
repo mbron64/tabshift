@@ -1216,7 +1216,7 @@ const Content: React.FC = () => {
     try {
       setIsRequesting(true);
       const completion = await openaiRef.current.chat.completions.create({
-        model: "gpt-4o",
+        model: "gpt-4o-mini",
         messages: [
           {
             role: "system",
