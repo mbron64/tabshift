@@ -1,5 +1,5 @@
-import React, { useState, useCallback, createContext, useContext, useRef, useEffect } from 'react';
-import { Editor, EditorState, RichUtils, Modifier, ContentBlock, getDefaultKeyBinding, getVisibleSelectionRect, SelectionState } from 'draft-js';
+import React, { useState, useCallback, createContext, useContext, useRef, useEffect, useMemo } from 'react';
+import { Editor, EditorState, RichUtils, Modifier, ContentBlock, getDefaultKeyBinding, getVisibleSelectionRect, SelectionState, ContentState } from 'draft-js';
 import { Map as ImmutableMap } from 'immutable';
 import styled from '@emotion/styled';
 import 'draft-js/dist/Draft.css';
@@ -572,6 +572,122 @@ const InlineSuggestion = styled.span`
   display: inline;
 `;
 
+const PrintContainer = styled.div`
+  display: none;
+
+  @media print {
+    /* Reset all print styles first */
+    * {
+      visibility: hidden !important;
+      background: none !important;
+    }
+
+    /* Hide browser-added headers and footers */
+    @page {
+      size: A4;
+      margin: 2cm;
+      /* Remove headers and footers */
+      marks: none;
+    }
+
+    @page :first {
+      margin-top: 2cm;
+    }
+
+    /* Show only the print container */
+    & {
+      display: block !important;
+      visibility: visible !important;
+      position: absolute !important;
+      left: 0 !important;
+      top: 0 !important;
+      width: 100% !important;
+      height: auto !important;
+      overflow: visible !important;
+      background: white !important;
+      min-height: 0 !important;
+    }
+
+    /* Show the content within the print container */
+    & > * {
+      visibility: visible !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    /* Typography */
+    body {
+      font-family: 'Times New Roman', Times, serif !important;
+      font-size: 12pt !important;
+      line-height: 1.5 !important;
+      color: black !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+
+    /* Headers */
+    h1 { font-size: 24pt !important; margin: 24pt 0 12pt !important; }
+    h2 { font-size: 20pt !important; margin: 20pt 0 10pt !important; }
+    h3 { font-size: 16pt !important; margin: 16pt 0 8pt !important; }
+
+    /* Block elements */
+    p { margin: 12pt 0 !important; }
+    
+    blockquote {
+      margin: 12pt 24pt !important;
+      font-style: italic !important;
+      border-left: 3pt solid #ccc !important;
+      padding-left: 12pt !important;
+    }
+
+    pre {
+      background: #f5f5f5 !important;
+      padding: 12pt !important;
+      border-radius: 4pt !important;
+      font-family: 'Courier New', Courier, monospace !important;
+      white-space: pre-wrap !important;
+      margin: 12pt 0 !important;
+    }
+
+    /* Lists */
+    ul, ol {
+      margin: 12pt 0 !important;
+      padding-left: 24pt !important;
+    }
+
+    li {
+      margin: 6pt 0 !important;
+    }
+
+    /* Tables */
+    table {
+      border-collapse: collapse !important;
+      width: 100% !important;
+      margin: 12pt 0 !important;
+      page-break-inside: avoid !important;
+    }
+
+    th, td {
+      border: 1pt solid #ccc !important;
+      padding: 6pt !important;
+    }
+
+    /* Page breaks */
+    h1, h2, h3, h4, table, figure {
+      page-break-after: avoid !important;
+      page-break-inside: avoid !important;
+    }
+
+    /* Links */
+    a {
+      text-decoration: underline !important;
+      color: black !important;
+    }
+  }
+`;
+
 const Toolbar: React.FC<ToolbarProps> = ({ 
   onTogglePanel, 
   isPanelOpen
@@ -699,7 +815,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
     { name: 'Brown', value: '#795548' },
     { name: 'Teal', value: '#009688' },
     { name: 'Navy', value: '#1a237e' }
-  ];
+  ] as const;
 
   const HIGHLIGHT_COLORS = [
     { name: 'Yellow', value: '#fff9c4' },
@@ -712,19 +828,261 @@ const Toolbar: React.FC<ToolbarProps> = ({
     { name: 'Cyan', value: '#b2ebf2' },
     { name: 'Lime', value: '#f0f4c3' },
     { name: 'Peach', value: '#ffccbc' }
-  ];
+  ] as const;
 
-  // Update word count when editor content changes
-  useEffect(() => {
-    const content = editorState.getCurrentContent();
-    const text = content.getPlainText();
-    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
-    const chars = text.length;
-    setWordCount({ words, chars });
-  }, [editorState]);
+  // Add type safety for colors
+  type TextColor = typeof TEXT_COLORS[number]['value'];
+  type HighlightColor = typeof HIGHLIGHT_COLORS[number]['value'];
+
+  // Add performance optimizations for word count
+  const calculateWordCount = (text: string): { words: number; chars: number } => {
+    const trimmed = text.trim();
+    return {
+      words: trimmed ? trimmed.split(/\s+/).length : 0,
+      chars: text.length
+    };
+  };
+
+  // Add debounced word count calculation
+  const useDebouncedWordCount = (content: string): { words: number; chars: number } => {
+    const [wordCount, setWordCount] = useState({ words: 0, chars: 0 });
+    
+    useEffect(() => {
+      const handler = debounce(() => {
+        setWordCount(calculateWordCount(content));
+      }, 250);
+      
+      handler();
+      return () => handler.cancel();
+    }, [content]);
+    
+    return wordCount;
+  };
+
+  // Add memoized selection handling
+  const useSelectionState = (editorState: EditorState) => {
+    return useMemo(() => {
+      const selection = editorState.getSelection();
+      const content = editorState.getCurrentContent();
+      const block = content.getBlockForKey(selection.getStartKey());
+      const currentStyle = block.getData();
+      
+      return {
+        selection,
+        currentInlineStyle: editorState.getCurrentInlineStyle(),
+        blockType: block.getType(),
+        currentAlignment: currentStyle.get('textAlign') || 'left',
+        currentFont: currentStyle.get('fontFamily') || 'Arial',
+        currentSize: currentStyle.get('fontSize') || 'normal'
+      };
+    }, [editorState]);
+  };
+
+  // Add error boundary for editor component
+  class EditorErrorBoundary extends React.Component<
+    { children: React.ReactNode },
+    { hasError: boolean }
+  > {
+    constructor(props: { children: React.ReactNode }) {
+      super(props);
+      this.state = { hasError: false };
+    }
+
+    static getDerivedStateFromError(): { hasError: boolean } {
+      return { hasError: true };
+    }
+
+    componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
+      console.error('Editor Error:', error, errorInfo);
+    }
+
+    render(): React.ReactNode {
+      if (this.state.hasError) {
+        return (
+          <div style={{ padding: '20px', textAlign: 'center' }}>
+            <h3>Something went wrong with the editor.</h3>
+            <button onClick={() => this.setState({ hasError: false })}>
+              Try again
+            </button>
+          </div>
+        );
+      }
+
+      return this.props.children;
+    }
+  }
 
   const handlePrint = () => {
-    window.print();
+    const contentState = editorState.getCurrentContent();
+    const html = convertToHTML(contentState);
+
+    // Create an invisible iframe for printing
+    const iframe = document.createElement('iframe');
+    iframe.style.display = 'none';
+    document.body.appendChild(iframe);
+
+    // Write the document to the iframe
+    const iframeDoc = iframe.contentWindow?.document;
+    if (!iframeDoc) {
+      document.body.removeChild(iframe);
+      return;
+    }
+
+    // Create a complete HTML document with print-specific styles
+    const printDocument = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8">
+          <title>Print Document</title>
+          <style>
+            /* Reset styles */
+            * {
+              margin: 0;
+              padding: 0;
+              box-sizing: border-box;
+            }
+
+            /* Base document styles */
+            @page {
+              size: A4;
+              margin: 0;
+            }
+
+            /* Hide all default headers and footers */
+            @page :first {
+              margin: 0;
+            }
+
+            html, body {
+              width: 100%;
+              height: 100%;
+              margin: 0;
+              padding: 0;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+              background: white;
+            }
+
+            /* Content container */
+            .print-content {
+              width: 21cm;
+              min-height: 29.7cm;
+              padding: 2cm;
+              margin: 0 auto;
+              background: white;
+              font-family: 'Times New Roman', Times, serif;
+              font-size: 12pt;
+              line-height: 1.5;
+              position: relative;
+            }
+
+            /* Typography */
+            h1 { font-size: 24pt; margin: 24pt 0 12pt; }
+            h2 { font-size: 20pt; margin: 20pt 0 10pt; }
+            h3 { font-size: 16pt; margin: 16pt 0 8pt; }
+            p { margin: 12pt 0; }
+
+            /* Lists */
+            ul, ol {
+              margin: 12pt 0;
+              padding-left: 24pt;
+            }
+
+            li {
+              margin: 6pt 0;
+            }
+
+            /* Block elements */
+            blockquote {
+              margin: 12pt 24pt;
+              font-style: italic;
+              border-left: 3pt solid #ccc;
+              padding-left: 12pt;
+            }
+
+            pre {
+              background: #f5f5f5;
+              padding: 12pt;
+              border-radius: 4pt;
+              font-family: 'Courier New', Courier, monospace;
+              white-space: pre-wrap;
+              margin: 12pt 0;
+            }
+
+            /* Tables */
+            table {
+              border-collapse: collapse;
+              width: 100%;
+              margin: 12pt 0;
+              page-break-inside: avoid;
+            }
+
+            th, td {
+              border: 1pt solid #ccc;
+              padding: 6pt;
+            }
+
+            /* Print-specific styles */
+            @media print {
+              /* Force background printing */
+              * {
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+              }
+
+              /* Hide browser elements */
+              @page {
+                size: A4;
+                margin: 0;
+              }
+
+              /* Content positioning */
+              .print-content {
+                width: 100%;
+                min-height: 100%;
+                padding: 2cm;
+                margin: 0;
+                box-shadow: none;
+              }
+
+              /* Page breaks */
+              h1, h2, h3, h4, table, figure {
+                page-break-after: avoid;
+                page-break-inside: avoid;
+              }
+
+              /* Remove any browser-added content */
+              head, header, footer {
+                display: none !important;
+              }
+            }
+          </style>
+        </head>
+        <body>
+          <div class="print-content">
+            ${html}
+          </div>
+        </body>
+      </html>
+    `;
+
+    // Write the document to the iframe
+    iframeDoc.open();
+    iframeDoc.write(printDocument);
+    iframeDoc.close();
+
+    // Wait for content to load then print
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.print();
+      } finally {
+        // Remove the iframe after printing (or if printing fails)
+        setTimeout(() => {
+          document.body.removeChild(iframe);
+        }, 100);
+      }
+    };
   };
 
   const handleExport = (format: string) => {
@@ -1132,19 +1490,153 @@ const Toolbar: React.FC<ToolbarProps> = ({
   );
 };
 
+// Add OpenAI error types
+type OpenAIError = {
+  message: string;
+  type: 'api_error' | 'rate_limit' | 'invalid_request' | 'context_length' | 'unknown';
+};
+
+// Add retry logic and error handling for OpenAI
+const useOpenAI = (apiKey: string | undefined) => {
+  const openaiRef = useRef<OpenAI>();
+  const [error, setError] = useState<OpenAIError | null>(null);
+  const retryTimeoutRef = useRef<NodeJS.Timeout>();
+
+  useEffect(() => {
+    if (!apiKey) {
+      setError({
+        message: 'OpenAI API key not found',
+        type: 'invalid_request'
+      });
+      return;
+    }
+
+    try {
+      openaiRef.current = new OpenAI({
+        apiKey,
+        dangerouslyAllowBrowser: true
+      });
+      setError(null);
+    } catch (err) {
+      setError({
+        message: err instanceof Error ? err.message : 'Failed to initialize OpenAI',
+        type: 'unknown'
+      });
+    }
+
+    return () => {
+      if (retryTimeoutRef.current) {
+        clearTimeout(retryTimeoutRef.current);
+      }
+    };
+  }, [apiKey]);
+
+  const getCompletion = useCallback(async (
+    text: string,
+    options: { 
+      maxRetries?: number;
+      retryDelay?: number;
+    } = {}
+  ) => {
+    const { maxRetries = 3, retryDelay = 1000 } = options;
+    let retries = 0;
+
+    const attempt = async (): Promise<string> => {
+      try {
+        if (!openaiRef.current) {
+          throw new Error('OpenAI client not initialized');
+        }
+
+        const completion = await openaiRef.current.chat.completions.create({
+          model: "gpt-4o-mini",
+          messages: [
+            {
+              role: "system",
+              content: "You are an intelligent text completion system. Complete the user's text naturally and concisely."
+            },
+            {
+              role: "user",
+              content: `Complete this text naturally (respond with ONLY the completion): ${text}`
+            }
+          ],
+          max_tokens: 50,
+          temperature: 0.7,
+          stream: false
+        });
+
+        setError(null);
+        return completion.choices[0]?.message?.content || "";
+
+      } catch (err) {
+        const isRateLimit = err instanceof Error && 
+          err.message.toLowerCase().includes('rate limit');
+        
+        if (isRateLimit && retries < maxRetries) {
+          retries++;
+          await new Promise(resolve => {
+            retryTimeoutRef.current = setTimeout(resolve, retryDelay * retries);
+          });
+          return attempt();
+        }
+
+        const errorMessage = err instanceof Error ? err.message : 'Unknown error';
+        setError({
+          message: errorMessage,
+          type: isRateLimit ? 'rate_limit' : 
+                errorMessage.includes('context length') ? 'context_length' :
+                errorMessage.includes('invalid') ? 'invalid_request' :
+                'api_error'
+        });
+        
+        throw err;
+      }
+    };
+
+    return attempt();
+  }, []);
+
+  return { openai: openaiRef.current, getCompletion, error };
+};
+
+// Add memory-optimized suggestion handling
+const useSuggestionState = () => {
+  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
+  const suggestionRef = useRef<Suggestion | null>(null);
+  
+  const updateSuggestion = useCallback((newSuggestion: Suggestion | null) => {
+    suggestionRef.current = newSuggestion;
+    setSuggestion(newSuggestion);
+  }, []);
+
+  const clearSuggestion = useCallback(() => {
+    suggestionRef.current = null;
+    setSuggestion(null);
+  }, []);
+
+  return {
+    suggestion,
+    suggestionRef,
+    updateSuggestion,
+    clearSuggestion
+  };
+};
+
+// Update Content component to use optimized hooks
 const Content: React.FC = () => {
   const context = useContext(EditorContext);
   if (!context) throw new Error('Content must be used within EditorProvider');
   
-  const { editorState, setEditorState, handleBeforeInput, suggestion, setSuggestion, addToChat } = context;
+  const { editorState, setEditorState, handleBeforeInput, addToChat } = context;
   const editorRef = useRef<Editor>(null);
-  const openaiRef = useRef<OpenAI>();
-  const [isRequesting, setIsRequesting] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const [buttonPosition, setButtonPosition] = useState<{ top: number; left: number } | null>(null);
   const [selectedText, setSelectedText] = useState('');
+  
+  const { openai, getCompletion, error } = useOpenAI(process.env.REACT_APP_OPENAI_API_KEY);
+  const { suggestion, updateSuggestion, clearSuggestion } = useSuggestionState();
+  const [isRequesting, setIsRequesting] = useState(false);
 
-  // Update selection handling
+  // Improved selection handling with memoization
   const handleSelectionChange = useCallback(() => {
     const selection = editorState.getSelection();
     if (selection.isCollapsed() || !containerRef.current) {
@@ -1175,14 +1667,11 @@ const Content: React.FC = () => {
     }
   }, [editorState]);
 
-  // Add effect to listen for selection changes
-  useEffect(() => {
-    handleSelectionChange();
-  }, [handleSelectionChange, editorState]);
-
-  // Update floating button click handler
+  // Improved floating button click handler with error handling
   const handleFloatingButtonClick = useCallback(() => {
-    if (selectedText && addToChat) {
+    if (!selectedText || !addToChat) return;
+
+    try {
       addToChat(selectedText);
       
       // Clear selection using Draft.js
@@ -1196,75 +1685,13 @@ const Content: React.FC = () => {
       // Reset button state
       setButtonPosition(null);
       setSelectedText('');
+    } catch (err) {
+      console.error('Error handling floating button click:', err);
     }
   }, [selectedText, addToChat, editorState, setEditorState]);
 
-  useEffect(() => {
-    // Initialize OpenAI client
-    const apiKey = process.env.REACT_APP_OPENAI_API_KEY;
-    if (apiKey) {
-      openaiRef.current = new OpenAI({
-        apiKey,
-        dangerouslyAllowBrowser: true
-      });
-    }
-  }, []);
-
-  const getCompletionSuggestion = async (text: string, cursorPosition: number) => {
-    if (!openaiRef.current || isRequesting) return;
-
-    try {
-      setIsRequesting(true);
-      const completion = await openaiRef.current.chat.completions.create({
-        model: "gpt-4o-mini",
-        messages: [
-          {
-            role: "system",
-            content: "You are an intelligent text completion system. Complete the user's text naturally and concisely. Provide only the completion text, no explanations or error messages."
-          },
-          {
-            role: "user",
-            content: `Complete this text naturally (respond with ONLY the completion): ${text}`
-          }
-        ],
-        max_tokens: 50,
-        temperature: 0.7,
-        stream: false
-      });
-
-      const suggestionText = completion.choices[0]?.message?.content || "";
-      
-      if (suggestionText && 
-          !suggestionText.toLowerCase().includes('error') &&
-          !suggestionText.toLowerCase().includes('sorry') &&
-          !suggestionText.toLowerCase().includes('provide') &&
-          !suggestionText.toLowerCase().includes('help') &&
-          !suggestionText.toLowerCase().includes('assist')) {
-        
-        const hasSpaceBeforeCursor = text.charAt(cursorPosition - 1) === ' ';
-        const processedSuggestion = hasSpaceBeforeCursor ? 
-          suggestionText.replace(/^\s+/, '') : 
-          (suggestionText.startsWith(' ') ? suggestionText : ' ' + suggestionText);
-        
-        setSuggestion({
-          text: processedSuggestion,
-          startOffset: cursorPosition,
-          endOffset: cursorPosition + processedSuggestion.length
-        });
-      }
-    } catch (error) {
-      console.error('Error getting completion:', error);
-    } finally {
-      setIsRequesting(false);
-    }
-  };
-
-  const debouncedGetSuggestion = useCallback(
-    debounce(getCompletionSuggestion, 300),
-    []
-  );
-
-  const handleEditorChange = (newState: EditorState) => {
+  // Improved editor change handler with debouncing
+  const handleEditorChange = useCallback((newState: EditorState) => {
     const selection = newState.getSelection();
     const content = newState.getCurrentContent();
     const block = content.getBlockForKey(selection.getStartKey());
@@ -1282,70 +1709,133 @@ const Content: React.FC = () => {
     // 2. We're not in the last block, or
     // 3. We've moved to a new block
     if (!isAtEndOfBlock || !isLastBlock || hasBlockChanged) {
-      setSuggestion(null);
+      clearSuggestion();
       setEditorState(newState);
       return;
     }
 
     if (suggestion && text.slice(suggestion.startOffset) !== suggestion.text.slice(0, text.length - suggestion.startOffset)) {
-      setSuggestion(null);
+      clearSuggestion();
     }
 
+    // Debounced suggestion request
+    const requestSuggestion = async () => {
+      if (isRequesting || !isAtEndOfBlock || !isLastBlock || !text.trim() || text.trim().length < 2) {
+        return;
+      }
+      
+      try {
+        setIsRequesting(true);
+        const completionText = await getCompletion(text);
+        
+        const hasSpaceBeforeCursor = text.charAt(cursorPosition - 1) === ' ';
+        const processedSuggestion = hasSpaceBeforeCursor ? 
+          completionText.replace(/^\s+/, '') : 
+          (completionText.startsWith(' ') ? completionText : ' ' + completionText);
+        
+        if (processedSuggestion) {
+          updateSuggestion({
+            text: processedSuggestion,
+            startOffset: cursorPosition,
+            endOffset: cursorPosition + processedSuggestion.length
+          });
+        }
+      } catch (err) {
+        console.error('Error getting completion:', err);
+        clearSuggestion();
+      } finally {
+        setIsRequesting(false);
+      }
+    };
+
     if (isAtEndOfBlock && isLastBlock && (!suggestion || text.length <= suggestion.startOffset)) {
-      debouncedGetSuggestion(text, cursorPosition);
+      debounce(requestSuggestion, 300)();
     }
 
     setEditorState(newState);
     handleSelectionChange();
-  };
+  }, [editorState, suggestion, isRequesting, getCompletion, clearSuggestion, updateSuggestion, handleSelectionChange]);
 
-  const handleEditorKeyCommand = (command: string, state: EditorState) => {
+  // Improved key command handler with error boundary
+  const handleEditorKeyCommand = useCallback((command: string, state: EditorState) => {
     if (command === 'tab' && suggestion) {
-      // Accept the suggestion
-      const content = state.getCurrentContent();
-      const selection = state.getSelection();
-      const block = content.getBlockForKey(selection.getStartKey());
-      const text = block.getText();
-      const cursorPosition = selection.getStartOffset();
+      try {
+        // Accept the suggestion
+        const content = state.getCurrentContent();
+        const selection = state.getSelection();
+        const block = content.getBlockForKey(selection.getStartKey());
+        const text = block.getText();
+        const cursorPosition = selection.getStartOffset();
 
-      // Check if there's already a space before the cursor
-      const hasSpaceBeforeCursor = text.charAt(cursorPosition - 1) === ' ';
-      
-      // Process the suggestion text based on existing spaces
-      const processedSuggestion = hasSpaceBeforeCursor ? 
-        suggestion.text.replace(/^\s+/, '') : // Remove leading spaces if there's already a space
-        (suggestion.text.startsWith(' ') ? suggestion.text : ' ' + suggestion.text); // Add space if needed
-      
-      const newContent = Modifier.insertText(
-        content,
-        selection,
-        processedSuggestion
-      );
+        // Check if there's already a space before the cursor
+        const hasSpaceBeforeCursor = text.charAt(cursorPosition - 1) === ' ';
+        
+        // Process the suggestion text based on existing spaces
+        const processedSuggestion = hasSpaceBeforeCursor ? 
+          suggestion.text.replace(/^\s+/, '') : // Remove leading spaces if there's already a space
+          (suggestion.text.startsWith(' ') ? suggestion.text : ' ' + suggestion.text); // Add space if needed
+        
+        const newContent = Modifier.insertText(
+          content,
+          selection,
+          processedSuggestion
+        );
 
-      const newState = EditorState.push(
-        state,
-        newContent,
-        'insert-characters'
-      );
+        const newState = EditorState.push(
+          state,
+          newContent,
+          'insert-characters'
+        );
 
-      setEditorState(newState);
-      setSuggestion(null);
-      return 'handled';
+        setEditorState(newState);
+        clearSuggestion();
+        return 'handled';
+      } catch (err) {
+        console.error('Error handling tab completion:', err);
+        clearSuggestion();
+        return 'not-handled';
+      }
     }
 
     return 'not-handled';
-  };
+  }, [suggestion, setEditorState, clearSuggestion]);
 
-  const keyBindingFn = (e: React.KeyboardEvent): string | null => {
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      return 'tab';
+  // Improved key binding function with error handling
+  const keyBindingFn = useCallback((e: React.KeyboardEvent): string | null => {
+    try {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        return 'tab';
+      }
+      return getDefaultKeyBinding(e);
+    } catch (err) {
+      console.error('Error in key binding:', err);
+      return null;
     }
-    return getDefaultKeyBinding(e);
-  };
+  }, []);
+
+  // Add effect to listen for selection changes
+  useEffect(() => {
+    handleSelectionChange();
+  }, [handleSelectionChange]);
 
   return (
     <EditorContainer zoom={1}>
+      {error && (
+        <div style={{ 
+          position: 'absolute', 
+          top: 0, 
+          right: 0,
+          padding: '8px',
+          background: '#ffebee',
+          color: '#c62828',
+          borderRadius: '0 0 0 4px',
+          fontSize: '12px',
+          zIndex: 1000
+        }}>
+          {error.message}
+        </div>
+      )}
       <div 
         ref={containerRef}
         style={{ 
@@ -1658,6 +2148,124 @@ const EditorProvider: React.FC<{
       {children}
     </EditorContext.Provider>
   );
+};
+
+const convertToHTML = (contentState: ContentState): string => {
+  const html: string[] = [];
+  let currentListType: string | null = null;
+  
+  contentState.getBlockMap().forEach((block) => {
+    if (!block) return;
+    
+    const text = block.getText();
+    const type = block.getType();
+    const inlineStyles = block.getCharacterList()
+      .map(char => char?.getStyle())
+      .filter((style): style is Immutable.OrderedSet<string> => style !== undefined);
+    const data = block.getData();
+
+    // Close previous list if type changes
+    if (currentListType && type !== currentListType) {
+      html.push(`</${currentListType}>`);
+      currentListType = null;
+    }
+
+    // Start new list if needed
+    if ((type === 'unordered-list-item' || type === 'ordered-list-item') && type !== currentListType) {
+      currentListType = type === 'unordered-list-item' ? 'ul' : 'ol';
+      html.push(`<${currentListType}>`);
+    }
+
+    // Process block content
+    let styledText = '';
+    const textLength = text.length;
+    
+    for (let i = 0; i < textLength; i++) {
+      const currentStyles = inlineStyles[i] || new Set();
+      let currentChar = text[i];
+      let spanStyles = '';
+
+      // Handle inline styles
+      if (currentStyles.has('BOLD')) spanStyles += 'font-weight: bold;';
+      if (currentStyles.has('ITALIC')) spanStyles += 'font-style: italic;';
+      if (currentStyles.has('UNDERLINE')) spanStyles += 'text-decoration: underline;';
+      if (currentStyles.has('STRIKETHROUGH')) spanStyles += 'text-decoration: line-through;';
+      if (currentStyles.has('CODE')) {
+        spanStyles += 'font-family: monospace; background-color: #f0f0f0; padding: 0 4px; border-radius: 2px;';
+      }
+      if (currentStyles.has('SUBSCRIPT')) spanStyles += 'vertical-align: sub; font-size: smaller;';
+      if (currentStyles.has('SUPERSCRIPT')) spanStyles += 'vertical-align: super; font-size: smaller;';
+
+      // Handle highlight colors
+      currentStyles.forEach(style => {
+        if (style.startsWith('HIGHLIGHT-')) {
+          const color = style.replace('HIGHLIGHT-', '').toLowerCase();
+          switch (color) {
+            case 'yellow': spanStyles += 'background-color: #fff9c4;'; break;
+            case 'green': spanStyles += 'background-color: #c8e6c9;'; break;
+            case 'blue': spanStyles += 'background-color: #bbdefb;'; break;
+            default: break;
+          }
+        }
+      });
+
+      // Handle font sizes
+      currentStyles.forEach(style => {
+        if (style.startsWith('FONTSIZE-')) {
+          const size = style.replace('FONTSIZE-', '');
+          spanStyles += `font-size: ${size}pt;`;
+        }
+      });
+
+      // Wrap styled text
+      if (spanStyles) {
+        currentChar = `<span style="${spanStyles}">${currentChar}</span>`;
+      }
+
+      styledText += currentChar;
+    }
+
+    // Handle block-level styles
+    let blockStyles = '';
+    
+    // Text alignment
+    const textAlign = data.get('textAlign');
+    if (textAlign) blockStyles += `text-align: ${textAlign};`;
+
+    // Font family
+    const fontFamily = data.get('fontFamily');
+    if (fontFamily) blockStyles += `font-family: ${fontFamily};`;
+
+    // Font size
+    const fontSize = data.get('fontSize');
+    if (fontSize) blockStyles += `font-size: ${fontSize};`;
+
+    // Color
+    const color = data.get('color');
+    if (color) blockStyles += `color: ${color};`;
+
+    // Create the HTML element
+    const styleAttr = blockStyles ? ` style="${blockStyles}"` : '';
+    
+    if (type === 'unordered-list-item' || type === 'ordered-list-item') {
+      html.push(`<li${styleAttr}>${styledText}</li>`);
+    } else {
+      const element = type === 'header-one' ? 'h1' :
+                     type === 'header-two' ? 'h2' :
+                     type === 'header-three' ? 'h3' :
+                     type === 'blockquote' ? 'blockquote' :
+                     type === 'code-block' ? 'pre' :
+                     'p';
+      html.push(`<${element}${styleAttr}>${styledText}</${element}>`);
+    }
+  });
+
+  // Close any open list
+  if (currentListType) {
+    html.push(`</${currentListType}>`);
+  }
+
+  return html.join('\n');
 };
 
 const TextEditor = {

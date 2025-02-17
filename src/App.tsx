@@ -298,44 +298,6 @@ const MessageContainer = styled.div<MessageContainerProps>`
   margin-bottom: 0.5rem;
 `;
 
-const FloatingApplyButton = styled.button`
-  position: absolute;
-  background: linear-gradient(120deg, #2196F3, #1565C0);
-  color: white;
-  border: none;
-  border-radius: 20px;
-  padding: 6px 12px;
-  font-size: 13px;
-  cursor: pointer;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: inherit;
-  opacity: 0;
-  transform: translateY(4px);
-  transition: all 0.1s ease-out;
-  pointer-events: none;
-  gap: 4px;
-  font-weight: 500;
-
-  &.visible {
-    opacity: 1;
-    transform: translateY(0);
-    pointer-events: auto;
-  }
-
-  &:hover {
-    background: linear-gradient(120deg, #1E88E5, #0D47A1);
-    transform: translateY(-1px);
-  }
-
-  &:active {
-    transform: translateY(1px);
-  }
-`;
-
 const Message = styled.div<MessageProps>`
   padding: 0.8rem 1rem;
   background-color: ${props => props.isUser ? '#F8F9FA' : 'transparent'};
@@ -402,12 +364,6 @@ const ChatInputContainer = styled.div<{ hasMessages: boolean }>`
   border-bottom: ${props => !props.hasMessages ? '1px solid #E5E5E5' : 'none'};
 `;
 
-const ChatInputWrapper = styled.div`
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-`;
-
 const ChatInput = styled.textarea`
   width: 100%;
   padding: 0.8rem 1rem;
@@ -440,30 +396,6 @@ const DocumentHeader = styled.div`
   background-color: #FFFFFF;
 `;
 
-const SearchInput = styled.input`
-  width: 100%;
-  padding: 0.5rem;
-  border: 1px solid #E5E5E5;
-  border-radius: 4px;
-  font-size: 14px;
-  outline: none;
-  transition: border-color 0.2s ease;
-
-  &:focus {
-    border-color: #2196F3;
-  }
-
-  &::placeholder {
-    color: #757575;
-  }
-`;
-
-const DocumentList = styled.div`
-  flex: 1;
-  overflow-y: auto;
-  padding: 1rem;
-`;
-
 const UploadZone = styled.div<{ isDragging: boolean }>`
   border: 2px dashed ${props => props.isDragging ? '#2196F3' : '#E5E5E5'};
   border-radius: 4px;
@@ -486,50 +418,11 @@ const UploadText = styled.p`
   margin: 0.5rem 0;
 `;
 
-const DocumentItem = styled.div`
-  padding: 0.75rem;
-  border: 1px solid #E5E5E5;
-  border-radius: 4px;
-  margin-bottom: 0.5rem;
-  background-color: #FFFFFF;
-  cursor: pointer;
-  transition: all 0.2s ease;
-
-  &:hover {
-    border-color: #2196F3;
-    background-color: rgba(33, 150, 243, 0.05);
-  }
-`;
-
-const DocumentName = styled.p`
-  font-size: 14px;
-  color: #2C2C2C;
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-`;
-
-const DocumentInfo = styled.p`
-  font-size: 12px;
-  color: #757575;
-  margin: 0.25rem 0 0 0;
-`;
-
 const FileViewerContainer = styled.div`
   flex: 1;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-`;
-
-const FileHeader = styled.div`
-  padding: 0.75rem 1rem;
-  background-color: #F8F9FA;
-  border-bottom: 1px solid #E5E5E5;
-  font-weight: 500;
-  color: #2C2C2C;
-  font-size: 14px;
 `;
 
 const FileList = styled.div`
@@ -612,11 +505,6 @@ const FileName = styled.span`
   text-overflow: ellipsis;
 `;
 
-const UploadContainer = styled.div`
-  border-top: 1px solid #E5E5E5;
-  background-color: #FFFFFF;
-`;
-
 const UploadSection = styled.div`
   border-top: 1px solid #E5E5E5;
   padding: 1rem;
@@ -625,7 +513,6 @@ const UploadSection = styled.div`
 `;
 
 const BUTTON_BASE_WIDTH = 240;
-const PANEL_ANIMATION_DURATION = 500; // 500ms to match our panel transition
 
 const SourcesToggleTab = styled.button<{ isOpen: boolean; width: number }>`
   position: absolute;
@@ -755,22 +642,45 @@ interface ChatInterfaceProps {
   autoFocus?: boolean;
 }
 
+// Update token limits for GPT-4-mini
+const TOKEN_LIMIT = 200000; // TPM limit for gpt-4-mini
+const BUFFER_TOKENS = 20000; // 10% buffer for safety
+const MAX_TOKENS_PER_REQUEST = 128000; // Maximum context size per request
+const TPM_WINDOW_MS = 60000; // 1 minute in milliseconds
+
+interface TokenUsage {
+  timestamp: number;
+  tokens: number;
+}
+
+interface TokenizedMessage {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  tokenCount: number;
+}
+
+// Rough token count estimation (4 characters ≈ 1 token)
+const estimateTokenCount = (text: string): number => {
+  return Math.ceil(text.length / 4);
+};
+
+const tokenizeMessage = (message: ChatMessage): TokenizedMessage => {
+  return {
+    role: message.isUser ? 'user' : 'assistant',
+    content: message.text + (message.attachments 
+      ? '\n\nAttached files:\n' + message.attachments.map(file => `${file.name}:\n${file.content}`).join('\n\n') 
+      : ''),
+    tokenCount: estimateTokenCount(message.text + (message.attachments 
+      ? '\n\nAttached files:\n' + message.attachments.map(file => `${file.name}:\n${file.content}`).join('\n\n') 
+      : ''))
+  };
+};
+
 const ChatInterface = forwardRef<
   { addFilesToMessage: (files: Array<{ name: string; content: string; type: string }>) => void },
   ChatInterfaceProps
 >(({ messages, setMessages, initialInputValue = '', autoFocus = false }, ref) => {
   const [inputValue, setInputValue] = useState('');
-  
-  useEffect(() => {
-    if (initialInputValue) {
-      setInputValue(prev => {
-        const currentText = prev || '';
-        const newText = initialInputValue.trim();
-        return currentText ? `${currentText}\n${newText}` : newText;
-      });
-    }
-  }, [initialInputValue]);
-
   const [isTyping, setIsTyping] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState('');
@@ -786,9 +696,9 @@ const ChatInterface = forwardRef<
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const editorContext = useContext(EditorContext);
-  const [selectionPosition, setSelectionPosition] = useState<{ top: number; left: number } | null>(null);
   const [selectedText, setSelectedText] = useState('');
   const [activeMessageId, setActiveMessageId] = useState<number | null>(null);
+  const [tokenUsageHistory, setTokenUsageHistory] = useState<TokenUsage[]>([]);
 
   const addFilesToMessage = useCallback((files: Array<{ name: string; content: string; type: string }>) => {
     setAttachedFiles(prev => [...prev, ...files]);
@@ -797,6 +707,16 @@ const ChatInterface = forwardRef<
   useImperativeHandle(ref, () => ({
     addFilesToMessage
   }), [addFilesToMessage]);
+
+  useEffect(() => {
+    if (initialInputValue) {
+      setInputValue(prev => {
+        const currentText = prev || '';
+        const newText = initialInputValue.trim();
+        return currentText ? `${currentText}\n${newText}` : newText;
+      });
+    }
+  }, [initialInputValue]);
 
   useEffect(() => {
     if (autoFocus && chatInputRef.current) {
@@ -834,6 +754,59 @@ const ChatInterface = forwardRef<
     scrollToBottom();
   }, [messages]);
 
+  // Add token tracking function
+  const trackTokenUsage = useCallback((tokens: number) => {
+    const now = Date.now();
+    setTokenUsageHistory(prev => {
+      // Remove entries older than 1 minute
+      const recentUsage = prev.filter(usage => now - usage.timestamp < TPM_WINDOW_MS);
+      return [...recentUsage, { timestamp: now, tokens }];
+    });
+  }, []);
+
+  // Add function to check TPM limit
+  const checkTPMLimit = useCallback((newTokens: number): boolean => {
+    const now = Date.now();
+    const recentTokens = tokenUsageHistory
+      .filter(usage => now - usage.timestamp < TPM_WINDOW_MS)
+      .reduce((sum, usage) => sum + usage.tokens, 0);
+    
+    return (recentTokens + newTokens) <= TOKEN_LIMIT;
+  }, [tokenUsageHistory]);
+
+  // Update pruneMessages function to be more sophisticated
+  const pruneMessages = useCallback((messages: TokenizedMessage[], maxTokens: number): TokenizedMessage[] => {
+    let totalTokens = messages.reduce((sum, msg) => sum + msg.tokenCount, 0);
+    const prunedMessages: TokenizedMessage[] = [...messages];
+    
+    // If we're over the max tokens per request, we need to prune
+    if (totalTokens > maxTokens) {
+      // Always keep system message (first) and last 2 messages for context
+      const systemMessage = prunedMessages[0];
+      const recentMessages = prunedMessages.slice(-2);
+      const middleMessages = prunedMessages.slice(1, -2);
+      
+      // Reset with just system and recent messages
+      prunedMessages.length = 0;
+      prunedMessages.push(systemMessage, ...recentMessages);
+      totalTokens = prunedMessages.reduce((sum, msg) => sum + msg.tokenCount, 0);
+      
+      // If we still have room, add most recent middle messages that fit
+      for (let i = middleMessages.length - 1; i >= 0; i--) {
+        const msg = middleMessages[i];
+        if (totalTokens + msg.tokenCount <= maxTokens) {
+          prunedMessages.splice(1, 0, msg); // Insert after system message
+          totalTokens += msg.tokenCount;
+        } else {
+          break;
+        }
+      }
+    }
+    
+    return prunedMessages;
+  }, []);
+
+  // Update handleSubmit to include TPM checking
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) {
       e.preventDefault();
@@ -847,45 +820,97 @@ const ChatInterface = forwardRef<
       return;
     }
 
-    const userMessage: ChatMessage = {
+    // First, create a message without attachments
+    const baseMessage: ChatMessage = {
       id: messages.length + 1,
       text: trimmedInput,
       isUser: true,
-      timestamp: new Date(),
-      attachments: attachedFiles
+      timestamp: new Date()
     };
+
+    // Try to add attachments if they fit within limits
+    let finalMessage = baseMessage;
+    let skippedAttachments: string[] = [];
     
-    setMessages(prev => [...prev, userMessage]);
+    if (attachedFiles.length > 0) {
+      const baseTokenCount = estimateTokenCount(trimmedInput);
+      const availableTokens = MAX_TOKENS_PER_REQUEST - BUFFER_TOKENS - baseTokenCount;
+      
+      // Sort attachments by size (smallest first) to maximize what we can include
+      const sortedAttachments = [...attachedFiles].sort((a, b) => 
+        estimateTokenCount(a.content) - estimateTokenCount(b.content)
+      );
+
+      const fittingAttachments: Array<{
+        name: string;
+        content: string;
+        type: string;
+      }> = [];
+      let currentTokens = baseTokenCount;
+
+      for (const attachment of sortedAttachments) {
+        const attachmentTokens = estimateTokenCount(`${attachment.name}:\n${attachment.content}`);
+        if (currentTokens + attachmentTokens <= availableTokens) {
+          fittingAttachments.push(attachment);
+          currentTokens += attachmentTokens;
+        } else {
+          skippedAttachments.push(attachment.name);
+        }
+      }
+
+      if (fittingAttachments.length > 0) {
+        finalMessage = {
+          ...baseMessage,
+          attachments: fittingAttachments
+        };
+      }
+
+      // If any attachments were skipped, add a note to the message
+      if (skippedAttachments.length > 0) {
+        finalMessage = {
+          ...finalMessage,
+          text: `${finalMessage.text}\n\nNote: Some attachments were too large and were skipped: ${skippedAttachments.join(', ')}`
+        };
+      }
+    }
+    
+    setMessages(prev => [...prev, finalMessage]);
     setInputValue('');
     setAttachedFiles([]);
     setIsTyping(true);
 
     try {
-      console.log('Sending request to OpenAI...');
-      console.log('OpenAI client exists:', !!openai.current);
+      // Prepare the conversation context with token management
+      const systemMessage: TokenizedMessage = {
+        role: 'system',
+        content: 'You are a skilled writer and creative professional who can write any type of content...',
+        tokenCount: estimateTokenCount('You are a skilled writer and creative professional who can write any type of content...')
+      };
+
+      // Tokenize recent messages
+      const tokenizedMessages = messages.slice(-10).map(tokenizeMessage);
+      const newUserMessage = tokenizeMessage(finalMessage);
+      let contextMessages = [systemMessage, ...tokenizedMessages, newUserMessage];
       
-      // Prepare the message content including file attachments
-      let messageContent = trimmedInput;
-      if (attachedFiles.length > 0) {
-        messageContent += '\n\nAttached files:\n' + 
-          attachedFiles.map(file => `${file.name}:\n${file.content}`).join('\n\n');
+      // Calculate total tokens for this request
+      const totalTokens = contextMessages.reduce((sum, msg) => sum + msg.tokenCount, 0);
+      
+      // Prune messages if we exceed max tokens per request
+      if (totalTokens > MAX_TOKENS_PER_REQUEST - BUFFER_TOKENS) {
+        contextMessages = pruneMessages(contextMessages, MAX_TOKENS_PER_REQUEST - BUFFER_TOKENS);
       }
 
+      console.log('Sending request to OpenAI...');
+      console.log('Total tokens in request:', totalTokens);
+      
       const completion = await openai.current.chat.completions.create({
-        messages: [
-          { role: 'system', content: 'You are a skilled writer and creative professional who can write any type of content. You excel at crafting compelling narratives, clear explanations, and engaging content across various formats including essays, articles, stories, reports, and business documents. You write in a clear, engaging style while adapting your tone and approach to match the desired format and audience. You can generate original content, continue existing pieces, or rewrite/revise text to improve it. When asked to write something, you provide complete, polished content ready for use. You also understand context and can maintain consistency with existing material when adding or modifying content.' },
-          ...messages.slice(-10).map(msg => ({
-            role: msg.isUser ? 'user' as const : 'assistant' as const,
-            content: msg.text + (msg.attachments ? '\n\nAttached files:\n' + 
-              msg.attachments.map(file => `${file.name}:\n${file.content}`).join('\n\n') : '')
-          })),
-          { role: 'user', content: messageContent }
-        ],
+        messages: contextMessages.map(({ role, content }) => ({ role, content })),
         model: "gpt-4o-mini",
         temperature: 0.7
       });
 
-      console.log('Received response:', completion);
+      // Track token usage
+      trackTokenUsage(totalTokens);
 
       const aiMessage: ChatMessage = {
         id: messages.length + 2,
@@ -897,7 +922,6 @@ const ChatInterface = forwardRef<
       setMessages(prev => [...prev, aiMessage]);
     } catch (error) {
       console.error('Error calling OpenAI:', error);
-      console.error('Full error details:', JSON.stringify(error, null, 2));
       const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
       const aiMessage: ChatMessage = {
         id: messages.length + 2,
