@@ -21,6 +21,8 @@ interface Suggestion {
   endOffset: number;
 }
 
+type AutocompleteMode = 'sentence' | 'medium' | 'shakespeare';
+
 export interface EditorContextType {
   editorState: EditorState;
   setEditorState: (state: EditorState) => void;
@@ -40,6 +42,8 @@ export interface EditorContextType {
   addToChat?: (text: string) => void;
   suggestion: Suggestion | null;
   setSuggestion: (suggestion: Suggestion | null) => void;
+  autocompleteMode: AutocompleteMode;
+  setAutocompleteMode: (mode: AutocompleteMode) => void;
 }
 
 interface ZoomContextType {
@@ -688,6 +692,11 @@ const PrintContainer = styled.div`
   }
 `;
 
+const AutocompleteSelect = styled(ToolbarSelect)`
+  min-width: 150px;
+  font-size: 12px;
+`;
+
 const Toolbar: React.FC<ToolbarProps> = ({ 
   onTogglePanel, 
   isPanelOpen
@@ -707,7 +716,9 @@ const Toolbar: React.FC<ToolbarProps> = ({
     setCustomFontSize,
     undo,
     redo,
-    addToChat
+    addToChat,
+    autocompleteMode,
+    setAutocompleteMode
   } = context;
   
   const currentInlineStyle = editorState.getCurrentInlineStyle();
@@ -1121,6 +1132,18 @@ const Toolbar: React.FC<ToolbarProps> = ({
         </ToolbarGroup>
 
         <ToolbarGroup>
+          <AutocompleteSelect
+            value={autocompleteMode}
+            onChange={(e) => setAutocompleteMode(e.target.value as AutocompleteMode)}
+            title="Autocomplete Style"
+          >
+            <option value="sentence">Complete Sentences</option>
+            <option value="medium">Medium Style</option>
+            <option value="shakespeare">Shakespeare Mode</option>
+          </AutocompleteSelect>
+        </ToolbarGroup>
+
+        <ToolbarGroup>
           <ToolbarSelect 
             value={currentFont}
             onChange={(e) => toggleFontFamily(e.target.value)}
@@ -1531,14 +1554,62 @@ const useOpenAI = (apiKey: string | undefined) => {
     };
   }, [apiKey]);
 
+  // Add helper function to find the last complete sentence
+  const findLastCompleteSentence = (text: string): { text: string; isComplete: boolean } => {
+    // Common sentence endings
+    const sentenceEndings = ['.', '!', '?'];
+    const ellipsis = '...';
+    
+    // Remove trailing whitespace
+    text = text.trimEnd();
+    
+    // Handle ellipsis case
+    if (text.endsWith(ellipsis)) {
+      return { text, isComplete: true };
+    }
+    
+    // Find the last occurrence of each sentence ending
+    const lastIndexes = sentenceEndings.map(ending => ({
+      ending,
+      index: text.lastIndexOf(ending)
+    }));
+    
+    // Get the last sentence ending that appears in the text
+    const lastSentenceEnd = lastIndexes
+      .filter(({ index }) => index !== -1)
+      .sort((a, b) => b.index - a.index)[0];
+    
+    if (!lastSentenceEnd) {
+      // No sentence endings found
+      return { text, isComplete: false };
+    }
+    
+    // Get the text up to and including the last sentence ending
+    const trimmedText = text.slice(0, lastSentenceEnd.index + 1);
+    
+    // Check if what we're cutting off is just whitespace or closing punctuation
+    const remainingText = text.slice(lastSentenceEnd.index + 1);
+    const isJustWhitespaceOrPunctuation = /^[\s.,;:)\]}"']*$/.test(remainingText);
+    
+    if (isJustWhitespaceOrPunctuation) {
+      // If we're only cutting off whitespace/punctuation, keep the original text
+      return { text, isComplete: true };
+    }
+    
+    return { text: trimmedText, isComplete: true };
+  };
+
+  // Update getCompletion to use sentence-aware processing
   const getCompletion = useCallback(async (
     text: string,
     options: { 
       maxRetries?: number;
       retryDelay?: number;
+      maxTokens?: number;
+      mode?: AutocompleteMode;
     } = {}
   ) => {
-    const { maxRetries = 3, retryDelay = 1000 } = options;
+    const { maxRetries = 3, retryDelay = 1000, maxTokens = 100, mode = 'sentence' } = options;
     let retries = 0;
 
     const attempt = async (): Promise<string> => {
@@ -1547,25 +1618,60 @@ const useOpenAI = (apiKey: string | undefined) => {
           throw new Error('OpenAI client not initialized');
         }
 
+        let systemPrompt;
+        let temperature;
+        let tokens;
+
+        switch (mode) {
+          case 'shakespeare':
+            systemPrompt = "You are an intelligent text completion system. Continue the user's text naturally with extensive, detailed content. Generate longer outputs that flow seamlessly from where the user left off, maintaining the context and expanding on the ideas present. Focus on developing the thoughts more fully while keeping a natural continuation.";
+            temperature = 0.7;
+            tokens = 500; // Increased token count for longer outputs
+            break;
+          case 'sentence':
+            systemPrompt = "You are an intelligent text completion system. Complete the user's text naturally and concisely. Always end with a complete sentence.";
+            temperature = 0.7;
+            tokens = maxTokens;
+            break;
+          case 'medium':
+            systemPrompt = "You are an intelligent text completion system. Complete the user's text naturally, matching their style and tone. Provide brief, contextual suggestions.";
+            temperature = 0.5;
+            tokens = maxTokens;
+            break;
+        }
+
         const completion = await openaiRef.current.chat.completions.create({
           model: "gpt-4o-mini",
           messages: [
             {
               role: "system",
-              content: "You are an intelligent text completion system. Complete the user's text naturally and concisely."
+              content: systemPrompt
             },
             {
               role: "user",
               content: `Complete this text naturally (respond with ONLY the completion): ${text}`
             }
           ],
-          max_tokens: 50,
-          temperature: 0.7,
+          max_tokens: tokens,
+          temperature: temperature,
           stream: false
         });
 
         setError(null);
-        return completion.choices[0]?.message?.content || "";
+        const completionText = completion.choices[0]?.message?.content || "";
+        
+        // Only process for complete sentences in sentence mode
+        if (mode === 'sentence') {
+          const { text: processedText, isComplete } = findLastCompleteSentence(completionText);
+          
+          if (!isComplete && maxTokens < 150) {
+            return attempt();
+          }
+          
+          return processedText;
+        }
+        
+        return completionText;
 
       } catch (err) {
         const isRateLimit = err instanceof Error && 
@@ -1626,7 +1732,7 @@ const Content: React.FC = () => {
   const context = useContext(EditorContext);
   if (!context) throw new Error('Content must be used within EditorProvider');
   
-  const { editorState, setEditorState, handleBeforeInput, addToChat } = context;
+  const { editorState, setEditorState, handleBeforeInput, addToChat, autocompleteMode } = context;
   const editorRef = useRef<Editor>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [buttonPosition, setButtonPosition] = useState<{ top: number; left: number } | null>(null);
@@ -1726,7 +1832,7 @@ const Content: React.FC = () => {
       
       try {
         setIsRequesting(true);
-        const completionText = await getCompletion(text);
+        const completionText = await getCompletion(text, { mode: autocompleteMode });
         
         const hasSpaceBeforeCursor = text.charAt(cursorPosition - 1) === ' ';
         const processedSuggestion = hasSpaceBeforeCursor ? 
@@ -1754,7 +1860,7 @@ const Content: React.FC = () => {
 
     setEditorState(newState);
     handleSelectionChange();
-  }, [editorState, suggestion, isRequesting, getCompletion, clearSuggestion, updateSuggestion, handleSelectionChange]);
+  }, [editorState, suggestion, isRequesting, getCompletion, clearSuggestion, updateSuggestion, handleSelectionChange, autocompleteMode]);
 
   // Improved key command handler with error boundary
   const handleEditorKeyCommand = useCallback((command: string, state: EditorState) => {
@@ -1970,6 +2076,7 @@ const EditorProvider: React.FC<{
 }> = ({ children, onAddToChat }) => {
   const [editorState, setEditorState] = useState(() => EditorState.createEmpty());
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
+  const [autocompleteMode, setAutocompleteMode] = useState<AutocompleteMode>('sentence');
 
   const undo = useCallback(() => {
     const undoStack = editorState.getUndoStack();
@@ -2143,6 +2250,8 @@ const EditorProvider: React.FC<{
         addToChat: handleAddToChat,
         suggestion,
         setSuggestion,
+        autocompleteMode,
+        setAutocompleteMode
       }}
     >
       {children}
