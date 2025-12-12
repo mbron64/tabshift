@@ -1,6 +1,6 @@
 <div align="center">
 
-# ✨ TabShift
+<img src="public/tabshift-logo.svg" alt="TabShift" width="280" />
 
 ### AI-Powered Writing Assistant
 
