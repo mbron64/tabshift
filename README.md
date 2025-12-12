@@ -54,7 +54,7 @@ Press **Tab** to accept intelligent suggestions that:
 |------|-------------|
 | **Sentence Completion** | Complete your current thought |
 | **Paragraph Completion** | Expand with a few sentences |
-| **Shakespeare Mode** | Extended creative writing |
+| **Extended Mode** | Multi-paragraph suggestions |
 
 ### AI Chat Assistant
 - Ask questions about your document

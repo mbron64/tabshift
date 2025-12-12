@@ -25,7 +25,7 @@ interface Suggestion {
   blockKey: string; // Block where suggestion was created
 }
 
-type AutocompleteMode = 'off' | 'sentence' | 'medium' | 'shakespeare';
+type AutocompleteMode = 'off' | 'sentence' | 'medium' | 'extended';
 
 // Custom style map for inline styles (font sizes, colors)
 const customStyleMap: { [key: string]: React.CSSProperties } = {
@@ -2220,7 +2220,7 @@ ${plainText.split('\n').map(line => `<p>${line || '&nbsp;'}</p>`).join('\n')}
             >
               {autocompleteMode === 'off' ? 'Off' :
                autocompleteMode === 'sentence' ? 'Sentence Completion' : 
-               autocompleteMode === 'medium' ? 'Paragraph Completion' : 'Shakespeare Mode'} ▾
+               autocompleteMode === 'medium' ? 'Paragraph Completion' : 'Extended Mode'} ▾
             </ToolbarButton>
             <DropdownMenu isOpen={openDropdown === 'autocomplete'}>
               <DropdownItem 
@@ -2242,10 +2242,10 @@ ${plainText.split('\n').map(line => `<p>${line || '&nbsp;'}</p>`).join('\n')}
                 Paragraph Completion
               </DropdownItem>
               <DropdownItem 
-                className={autocompleteMode === 'shakespeare' ? 'active' : ''}
-                onClick={() => { setAutocompleteMode('shakespeare'); setOpenDropdown(null); }}
+                className={autocompleteMode === 'extended' ? 'active' : ''}
+                onClick={() => { setAutocompleteMode('extended'); setOpenDropdown(null); }}
               >
-                Shakespeare Mode
+                Extended Mode
               </DropdownItem>
             </DropdownMenu>
           </ToolbarDropdown>
@@ -2724,7 +2724,7 @@ const useOpenAI = (apiKey: string | undefined) => {
 MATCH the user's exact style, vocabulary level, sentence structure, and patterns. If it's poetry, maintain the rhyme scheme and meter. If formal, stay formal. If casual, stay casual.`;
 
         switch (mode) {
-          case 'shakespeare':
+          case 'extended':
             systemPrompt = `${contextAwareBase}
 
 Continue the document with multiple paragraphs that directly follow from and expand on the existing content. Stay on topic - don't start new unrelated stories. Write extensively but always as a natural continuation matching the detected style and type. Output ONLY the continuation text.`;
