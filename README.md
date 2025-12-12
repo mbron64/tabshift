@@ -33,13 +33,6 @@ TabShift is a modern, AI-enhanced document editor that combines the familiarity 
 
 ## Features
 
-### Rich Text Editing
-- Full formatting: **bold**, *italic*, underline, strikethrough
-- Multiple font families and sizes
-- Text colors and highlighting
-- Headers, lists, blockquotes, and code blocks
-- Tables, images, and links
-
 ### AI-Powered Writing
 
 #### Smart Autocomplete
@@ -68,6 +61,13 @@ Press **Tab** to accept intelligent suggestions that:
 - Browse folders like an IDE
 - Import files from directory tree
 - Drag & drop support
+
+### Rich Text Editing
+- Full formatting: **bold**, *italic*, underline, strikethrough
+- Multiple font families and sizes
+- Text colors and highlighting
+- Headers, lists, blockquotes, and code blocks
+- Tables, images, and links
 
 ### Export Options
 - **PDF** with proper formatting
