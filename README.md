@@ -1,47 +1,191 @@
-# Getting Started with Create React App
+<div align="center">
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+# ✨ TabShift
 
-## Available Scripts
+### AI-Powered Writing Assistant
 
-In the project directory, you can run:
+<img src="https://img.shields.io/badge/React-18.2-61DAFB?style=for-the-badge&logo=react&logoColor=white" alt="React" />
+<img src="https://img.shields.io/badge/TypeScript-5.3-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
+<img src="https://img.shields.io/badge/OpenAI-GPT--4-412991?style=for-the-badge&logo=openai&logoColor=white" alt="OpenAI" />
+<img src="https://img.shields.io/badge/Draft.js-0.11-1DA1F2?style=for-the-badge" alt="Draft.js" />
 
-### `npm start`
+---
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in the browser.
+*Write smarter. Create faster. Let AI amplify your words.*
 
-The page will reload if you make edits.\
-You will also see any lint errors in the console.
+</div>
 
-### `npm test`
+---
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+## 🎯 What is TabShift?
 
-### `npm run build`
+TabShift is a modern, AI-enhanced document editor that combines the familiarity of traditional word processing with the power of intelligent autocomplete. Press **Tab** to accept AI suggestions that match your writing style—whether you're drafting emails, essays, poetry, or code documentation.
 
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
+<div align="center">
 
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
+| 🧠 Smart Autocomplete | 💬 AI Chat Assistant | 📁 Document Context |
+|:---:|:---:|:---:|
+| Context-aware suggestions that adapt to your writing style, tone, and document type | Chat with AI about your documents, ask questions, get rewrites | Import files and @ mention them in conversations |
 
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
+</div>
 
-### `npm run eject`
+---
 
-**Note: this is a one-way operation. Once you `eject`, you can’t go back!**
+## ✨ Features
 
-If you aren’t satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
+### 📝 Rich Text Editing
+- Full formatting: **bold**, *italic*, underline, strikethrough
+- Multiple font families and sizes
+- Text colors and highlighting
+- Headers, lists, blockquotes, and code blocks
+- Tables, images, and links
 
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you’re on your own.
+### 🤖 AI-Powered Writing
 
-You don’t have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn’t feel obligated to use this feature. However we understand that this tool wouldn’t be useful if you couldn’t customize it when you are ready for it.
+#### Smart Autocomplete
+Press **Tab** to accept intelligent suggestions that:
+- **Analyze your document** to understand type (essay, email, story, poem, etc.)
+- **Match your writing style** (formal, casual, technical, creative)
+- **Detect patterns** in poetry (rhyme, meter) and maintain them
+- **Continue naturally** without breaking your flow
 
-## Learn More
+#### Three Autocomplete Modes
+| Mode | Description |
+|------|-------------|
+| **Sentence Completion** | Complete your current thought |
+| **Paragraph Completion** | Expand with a few sentences |
+| **Shakespeare Mode** | Extended creative writing |
 
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
+### 💬 AI Chat Assistant
+- Ask questions about your document
+- Request rewrites with different tones
+- **@ mention** uploaded documents to include them in context
+- Insert AI responses directly into your editor
 
-To learn React, check out the [React documentation](https://reactjs.org/).
-# keystroke
+### 📂 Document Management
+- Upload files: TXT, DOCX, PDF, Markdown, and more
+- **PDF text extraction** with paragraph preservation
+- Browse folders like an IDE
+- Import files from directory tree
+- Drag & drop support
+
+### 📤 Export Options
+- **PDF** with proper formatting
+- **Word Document** (.docx)
+- **Markdown** (.md)
+- **HTML** with styles
+- **Plain Text** (.txt)
+- **Print** directly
+
+---
+
+## 🚀 Getting Started
+
+### Prerequisites
+- Node.js 18+
+- npm or yarn
+- OpenAI API key
+
+### Installation
+
+```bash
+# Clone the repository
+git clone https://github.com/your-username/keystroke.git
+cd keystroke
+
+# Install dependencies
+npm install
+
+# Create environment file
+echo "REACT_APP_OPENAI_API_KEY=your_api_key_here" > .env
+
+# Start development server
+npm start
+```
+
+The app will open at [http://localhost:3000](http://localhost:3000)
+
+---
+
+## 🎨 Interface
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  TabShift   [Create New] | [Undo][Redo] [Font ▾] [B][I][U] ... │
+├──────────┬─────────────────────────────────┬────────────────────┤
+│          │                                 │                    │
+│ Sources  │         Document Editor         │    AI Chat         │
+│  Panel   │                                 │    Assistant       │
+│          │   Start typing and press Tab    │                    │
+│ 📁 Files │   to accept AI suggestions...   │  Draft anything,   │
+│ 📄 Docs  │                                 │  ask anything,     │
+│          │                                 │  @ to mention docs │
+│          │                                 │                    │
+└──────────┴─────────────────────────────────┴────────────────────┘
+```
+
+---
+
+## ⌨️ Keyboard Shortcuts
+
+| Shortcut | Action |
+|----------|--------|
+| `Tab` | Accept AI suggestion |
+| `Escape` | Dismiss suggestion |
+| `⌘ + Z` | Undo |
+| `⌘ + ⇧ + Z` | Redo |
+| `⌘ + B` | Bold |
+| `⌘ + I` | Italic |
+| `⌘ + U` | Underline |
+
+---
+
+## 🛠 Tech Stack
+
+- **Frontend**: React 18, TypeScript
+- **Editor**: Draft.js with custom decorators
+- **Styling**: Emotion (styled-components)
+- **AI**: OpenAI GPT-4 API
+- **PDF**: jsPDF (export), pdf.js (import)
+- **Word**: docx.js (export), mammoth (import)
+
+---
+
+## 📁 Project Structure
+
+```
+src/
+├── App.tsx              # Main app layout, panels, routing
+├── components/
+│   └── TextEditor.tsx   # Editor, toolbar, AI integration
+├── contexts/            # React contexts
+├── styles/              # Global styles
+└── types/               # TypeScript definitions
+```
+
+---
+
+## 🔮 Roadmap
+
+- [ ] Cloud sync & collaboration
+- [ ] Voice-to-text input
+- [ ] Template library
+- [ ] Plugin system
+- [ ] Mobile responsive design
+- [ ] Offline mode with local AI
+
+---
+
+## 📄 License
+
+MIT License - feel free to use this project for personal or commercial purposes.
+
+---
+
+<div align="center">
+
+**Built with 💙 and AI**
+
+[Report Bug](https://github.com/your-username/keystroke/issues) · [Request Feature](https://github.com/your-username/keystroke/issues)
+
+</div>
