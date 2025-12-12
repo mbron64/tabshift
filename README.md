@@ -17,13 +17,13 @@
 
 ---
 
-## 🎯 What is TabShift?
+## What is TabShift?
 
 TabShift is a modern, AI-enhanced document editor that combines the familiarity of traditional word processing with the power of intelligent autocomplete. Press **Tab** to accept AI suggestions that match your writing style—whether you're drafting emails, essays, poetry, or code documentation.
 
 <div align="center">
 
-| 🧠 Smart Autocomplete | 💬 AI Chat Assistant | 📁 Document Context |
+| Smart Autocomplete | AI Chat Assistant | Document Context |
 |:---:|:---:|:---:|
 | Context-aware suggestions that adapt to your writing style, tone, and document type | Chat with AI about your documents, ask questions, get rewrites | Import files and @ mention them in conversations |
 
@@ -31,16 +31,16 @@ TabShift is a modern, AI-enhanced document editor that combines the familiarity 
 
 ---
 
-## ✨ Features
+## Features
 
-### 📝 Rich Text Editing
+### Rich Text Editing
 - Full formatting: **bold**, *italic*, underline, strikethrough
 - Multiple font families and sizes
 - Text colors and highlighting
 - Headers, lists, blockquotes, and code blocks
 - Tables, images, and links
 
-### 🤖 AI-Powered Writing
+### AI-Powered Writing
 
 #### Smart Autocomplete
 Press **Tab** to accept intelligent suggestions that:
@@ -56,20 +56,20 @@ Press **Tab** to accept intelligent suggestions that:
 | **Paragraph Completion** | Expand with a few sentences |
 | **Shakespeare Mode** | Extended creative writing |
 
-### 💬 AI Chat Assistant
+### AI Chat Assistant
 - Ask questions about your document
 - Request rewrites with different tones
 - **@ mention** uploaded documents to include them in context
 - Insert AI responses directly into your editor
 
-### 📂 Document Management
+### Document Management
 - Upload files: TXT, DOCX, PDF, Markdown, and more
 - **PDF text extraction** with paragraph preservation
 - Browse folders like an IDE
 - Import files from directory tree
 - Drag & drop support
 
-### 📤 Export Options
+### Export Options
 - **PDF** with proper formatting
 - **Word Document** (.docx)
 - **Markdown** (.md)
@@ -79,7 +79,7 @@ Press **Tab** to accept intelligent suggestions that:
 
 ---
 
-## 🚀 Getting Started
+## Getting Started
 
 ### Prerequisites
 - Node.js 18+
@@ -107,40 +107,40 @@ The app will open at [http://localhost:3000](http://localhost:3000)
 
 ---
 
-## 🎨 Interface
+## Interface
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│  TabShift   [Create New] | [Undo][Redo] [Font ▾] [B][I][U] ... │
-├──────────┬─────────────────────────────────┬────────────────────┤
-│          │                                 │                    │
-│ Sources  │         Document Editor         │    AI Chat         │
-│  Panel   │                                 │    Assistant       │
-│          │   Start typing and press Tab    │                    │
-│ 📁 Files │   to accept AI suggestions...   │  Draft anything,   │
-│ 📄 Docs  │                                 │  ask anything,     │
-│          │                                 │  @ to mention docs │
-│          │                                 │                    │
-└──────────┴─────────────────────────────────┴────────────────────┘
++-------------------------------------------------------------------+
+|  TabShift   [Create New] | [Undo][Redo] [Font] [B][I][U] ...      |
++----------+---------------------------------+----------------------+
+|          |                                 |                      |
+| Sources  |         Document Editor         |    AI Chat           |
+|  Panel   |                                 |    Assistant         |
+|          |   Start typing and press Tab    |                      |
+|  Files   |   to accept AI suggestions...   |  Draft anything,     |
+|  Docs    |                                 |  ask anything,       |
+|          |                                 |  @ to mention docs   |
+|          |                                 |                      |
++----------+---------------------------------+----------------------+
 ```
 
 ---
 
-## ⌨️ Keyboard Shortcuts
+## Keyboard Shortcuts
 
 | Shortcut | Action |
 |----------|--------|
 | `Tab` | Accept AI suggestion |
 | `Escape` | Dismiss suggestion |
-| `⌘ + Z` | Undo |
-| `⌘ + ⇧ + Z` | Redo |
-| `⌘ + B` | Bold |
-| `⌘ + I` | Italic |
-| `⌘ + U` | Underline |
+| `Cmd + Z` | Undo |
+| `Cmd + Shift + Z` | Redo |
+| `Cmd + B` | Bold |
+| `Cmd + I` | Italic |
+| `Cmd + U` | Underline |
 
 ---
 
-## 🛠 Tech Stack
+## Tech Stack
 
 - **Frontend**: React 18, TypeScript
 - **Editor**: Draft.js with custom decorators
@@ -151,7 +151,7 @@ The app will open at [http://localhost:3000](http://localhost:3000)
 
 ---
 
-## 📁 Project Structure
+## Project Structure
 
 ```
 src/
@@ -165,7 +165,7 @@ src/
 
 ---
 
-## 🔮 Roadmap
+## Roadmap
 
 - [ ] Cloud sync & collaboration
 - [ ] Voice-to-text input
@@ -176,7 +176,7 @@ src/
 
 ---
 
-## 📄 License
+## License
 
 MIT License - feel free to use this project for personal or commercial purposes.
 
@@ -184,7 +184,7 @@ MIT License - feel free to use this project for personal or commercial purposes.
 
 <div align="center">
 
-**Built with 💙 and AI**
+**Built with love and AI**
 
 [Report Bug](https://github.com/your-username/keystroke/issues) · [Request Feature](https://github.com/your-username/keystroke/issues)
 
