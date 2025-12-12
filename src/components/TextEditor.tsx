@@ -1,5 +1,8 @@
 import React, { useState, useCallback, createContext, useContext, useRef, useEffect, useMemo } from 'react';
-import { Editor, EditorState, RichUtils, Modifier, ContentBlock, getDefaultKeyBinding, getVisibleSelectionRect, SelectionState, ContentState } from 'draft-js';
+import { Editor, EditorState, RichUtils, Modifier, ContentBlock, getDefaultKeyBinding, getVisibleSelectionRect, SelectionState, ContentState, CompositeDecorator, AtomicBlockUtils } from 'draft-js';
+import jsPDF from 'jspdf';
+import { Document, Packer, Paragraph, TextRun } from 'docx';
+import { saveAs } from 'file-saver';
 import { Map as ImmutableMap } from 'immutable';
 import styled from '@emotion/styled';
 import 'draft-js/dist/Draft.css';
@@ -19,9 +22,123 @@ interface Suggestion {
   text: string;
   startOffset: number;
   endOffset: number;
+  blockKey: string; // Block where suggestion was created
 }
 
-type AutocompleteMode = 'sentence' | 'medium' | 'shakespeare';
+type AutocompleteMode = 'off' | 'sentence' | 'medium' | 'shakespeare';
+
+// Custom style map for inline styles (font sizes, colors)
+const customStyleMap: { [key: string]: React.CSSProperties } = {
+  // Font sizes
+  'FONTSIZE-8': { fontSize: '8px' },
+  'FONTSIZE-9': { fontSize: '9px' },
+  'FONTSIZE-10': { fontSize: '10px' },
+  'FONTSIZE-11': { fontSize: '11px' },
+  'FONTSIZE-12': { fontSize: '12px' },
+  'FONTSIZE-14': { fontSize: '14px' },
+  'FONTSIZE-16': { fontSize: '16px' },
+  'FONTSIZE-18': { fontSize: '18px' },
+  'FONTSIZE-20': { fontSize: '20px' },
+  'FONTSIZE-22': { fontSize: '22px' },
+  'FONTSIZE-24': { fontSize: '24px' },
+  'FONTSIZE-26': { fontSize: '26px' },
+  'FONTSIZE-28': { fontSize: '28px' },
+  'FONTSIZE-36': { fontSize: '36px' },
+  'FONTSIZE-48': { fontSize: '48px' },
+  'FONTSIZE-72': { fontSize: '72px' },
+  // Highlights
+  'HIGHLIGHT-YELLOW': { backgroundColor: '#fff9c4' },
+  'HIGHLIGHT-GREEN': { backgroundColor: '#c8e6c9' },
+  'HIGHLIGHT-BLUE': { backgroundColor: '#bbdefb' },
+  'HIGHLIGHT-PINK': { backgroundColor: '#f8bbd0' },
+  'HIGHLIGHT-ORANGE': { backgroundColor: '#ffe0b2' },
+  'HIGHLIGHT-PURPLE': { backgroundColor: '#e1bee7' },
+  'HIGHLIGHT-GRAY': { backgroundColor: '#f5f5f5' },
+  'HIGHLIGHT-CYAN': { backgroundColor: '#b2ebf2' },
+  'HIGHLIGHT-LIME': { backgroundColor: '#f0f4c3' },
+  'HIGHLIGHT-PEACH': { backgroundColor: '#ffccbc' },
+  // Subscript/Superscript
+  'SUBSCRIPT': { fontSize: '0.8em', verticalAlign: 'sub' },
+  'SUPERSCRIPT': { fontSize: '0.8em', verticalAlign: 'super' },
+};
+
+// Function to get style map including dynamic colors
+const getCustomStyleMap = (colorStyles: { [key: string]: React.CSSProperties }) => {
+  return { ...customStyleMap, ...colorStyles };
+};
+
+// Link decorator component
+const LinkComponent: React.FC<{ contentState: ContentState; entityKey: string; children: React.ReactNode }> = (props) => {
+  const { url } = props.contentState.getEntity(props.entityKey).getData();
+  return (
+    <a href={url} style={{ color: '#1976D2', textDecoration: 'underline' }} onClick={(e) => {
+      e.preventDefault();
+      window.open(url, '_blank');
+    }}>
+      {props.children}
+    </a>
+  );
+};
+
+// Find link entities in content
+const findLinkEntities = (contentBlock: ContentBlock, callback: (start: number, end: number) => void, contentState: ContentState) => {
+  contentBlock.findEntityRanges(
+    (character) => {
+      const entityKey = character.getEntity();
+      return entityKey !== null && contentState.getEntity(entityKey).getType() === 'LINK';
+    },
+    callback
+  );
+};
+
+// Decorator for links
+const linkDecorator = {
+  strategy: findLinkEntities,
+  component: LinkComponent,
+};
+
+// Image component for atomic blocks
+const ImageComponent: React.FC<{ contentState: ContentState; block: ContentBlock }> = (props) => {
+  const entity = props.contentState.getEntity(props.block.getEntityAt(0));
+  const { src } = entity.getData();
+  return (
+    <div style={{ textAlign: 'center', margin: '16px 0' }}>
+      <img 
+        src={src} 
+        alt="" 
+        style={{ 
+          maxWidth: '100%', 
+          height: 'auto', 
+          borderRadius: '4px',
+          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.1)'
+        }} 
+      />
+    </div>
+  );
+};
+
+// Block renderer function for atomic blocks
+const blockRendererFn = (contentBlock: ContentBlock, { getEditorState }: { getEditorState: () => EditorState }) => {
+  if (contentBlock.getType() === 'atomic') {
+    const editorState = getEditorState();
+    const contentState = editorState.getCurrentContent();
+    const entityKey = contentBlock.getEntityAt(0);
+    if (entityKey) {
+      const entity = contentState.getEntity(entityKey);
+      if (entity.getType() === 'IMAGE') {
+        return {
+          component: ImageComponent,
+          editable: false,
+          props: {
+            contentState,
+            block: contentBlock,
+          },
+        };
+      }
+    }
+  }
+  return null;
+};
 
 export interface EditorContextType {
   editorState: EditorState;
@@ -37,6 +154,9 @@ export interface EditorContextType {
   setCustomFontSize: (size: number) => void;
   insertText: (text: string) => void;
   replaceText: (text: string) => void;
+  insertLink: (url: string) => void;
+  insertImage: (url: string) => void;
+  insertTable: (rows: number, cols: number) => void;
   undo: () => void;
   redo: () => void;
   addToChat?: (text: string) => void;
@@ -44,7 +164,15 @@ export interface EditorContextType {
   setSuggestion: (suggestion: Suggestion | null) => void;
   autocompleteMode: AutocompleteMode;
   setAutocompleteMode: (mode: AutocompleteMode) => void;
+  viewMode: 'edit' | 'read' | 'focus';
+  setViewMode: (mode: 'edit' | 'read' | 'focus') => void;
+  versions: Array<{ id: number; timestamp: Date; preview: string; state: EditorState }>;
+  restoreVersion: (id: number) => void;
+  spellCheckEnabled: boolean;
+  setSpellCheckEnabled: (enabled: boolean) => void;
 }
+
+export const EditorContext = createContext<EditorContextType | null>(null);
 
 interface ZoomContextType {
   zoom: number;
@@ -55,8 +183,6 @@ interface ToolbarProps {
   onTogglePanel: () => void;
   isPanelOpen: boolean;
 }
-
-export const EditorContext = createContext<EditorContextType | null>(null);
 const ZoomContext = createContext<ZoomContextType | null>(null);
 
 const EditorContainer = styled.div<{ zoom: number }>`
@@ -201,18 +327,20 @@ const ToolbarContainer = styled.div`
   align-items: center;
   position: relative;
   padding: 0.35rem;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   min-height: 40px;
   background: white;
+  user-select: none;
 `;
 
 const ToolbarCenter = styled.div`
   display: flex;
   gap: 3px;
   flex: 1;
+  min-width: 0;
   align-items: center;
   justify-content: flex-start;
-  overflow-x: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
   
@@ -228,6 +356,7 @@ const ToolbarRight = styled.div`
   margin-left: auto;
   padding-left: 8px;
   border-left: 1px solid #e0e0e0;
+  flex-shrink: 0;
 `;
 
 const ToolbarGroup = styled.div`
@@ -402,10 +531,9 @@ const ToolbarDropdown = styled.div`
   display: inline-block;
 `;
 
-const DropdownMenu = styled.div<{ isOpen: boolean }>`
+const DropdownMenuStyled = styled.div<{ isOpen: boolean }>`
   position: absolute;
   top: 100%;
-  left: 0;
   background: white;
   border: 1px solid #d0d0d0;
   border-radius: 3px;
@@ -416,6 +544,47 @@ const DropdownMenu = styled.div<{ isOpen: boolean }>`
   padding: 3px;
   margin-top: 2px;
 `;
+
+// Smart dropdown that auto-positions based on viewport edges
+const DropdownMenu: React.FC<{
+  isOpen: boolean;
+  children: React.ReactNode;
+  className?: string;
+}> = ({ isOpen, children, className }) => {
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ left?: string; right?: string }>({ left: '0' });
+
+  useEffect(() => {
+    if (isOpen && dropdownRef.current) {
+      const rect = dropdownRef.current.getBoundingClientRect();
+      const parentRect = dropdownRef.current.parentElement?.getBoundingClientRect();
+      const viewportWidth = window.innerWidth;
+      
+      // Check if dropdown would overflow right edge
+      if (rect.right > viewportWidth - 10) {
+        setPosition({ right: '0', left: undefined });
+      } 
+      // Check if dropdown would overflow left edge
+      else if (parentRect && parentRect.left + rect.width > viewportWidth - 10) {
+        setPosition({ right: '0', left: undefined });
+      }
+      else {
+        setPosition({ left: '0', right: undefined });
+      }
+    }
+  }, [isOpen]);
+
+  return (
+    <DropdownMenuStyled 
+      ref={dropdownRef} 
+      isOpen={isOpen} 
+      className={className}
+      style={{ left: position.left, right: position.right }}
+    >
+      {children}
+    </DropdownMenuStyled>
+  );
+};
 
 const DropdownItem = styled(ToolbarButton)`
   width: 100%;
@@ -431,10 +600,42 @@ const DropdownItem = styled(ToolbarButton)`
   }
 `;
 
-const ColorPickerDropdown = styled(DropdownMenu)`
+const ColorPickerDropdownStyled = styled(DropdownMenuStyled)`
   width: 200px;
   padding: 8px;
 `;
+
+// Smart color picker dropdown
+const ColorPickerDropdown: React.FC<{
+  isOpen: boolean;
+  children: React.ReactNode;
+}> = ({ isOpen, children }) => {
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ left?: string; right?: string }>({ left: '0' });
+
+  useEffect(() => {
+    if (isOpen && dropdownRef.current) {
+      const rect = dropdownRef.current.getBoundingClientRect();
+      const viewportWidth = window.innerWidth;
+      
+      if (rect.right > viewportWidth - 10) {
+        setPosition({ right: '0', left: undefined });
+      } else {
+        setPosition({ left: '0', right: undefined });
+      }
+    }
+  }, [isOpen]);
+
+  return (
+    <ColorPickerDropdownStyled 
+      ref={dropdownRef} 
+      isOpen={isOpen}
+      style={{ left: position.left, right: position.right }}
+    >
+      {children}
+    </ColorPickerDropdownStyled>
+  );
+};
 
 const ColorSection = styled.div`
   margin-bottom: 12px;
@@ -662,15 +863,6 @@ const SelectionTooltip = styled.div<{ visible: boolean }>`
   opacity: ${props => props.visible ? 1 : 0};
 `;
 
-const ViewModeButton = styled(ToolbarButton)<{ active?: boolean }>`
-  background: ${props => props.active ? '#e3e3e3' : 'white'};
-  min-width: 32px;
-  
-  &:hover {
-    background: ${props => props.active ? '#d1d1d1' : '#f0f0f0'};
-  }
-`;
-
 const CountBadge = styled.div`
   font-size: 12px;
   color: #666;
@@ -681,6 +873,222 @@ const CountBadge = styled.div`
   align-items: center;
   gap: 4px;
   height: 24px;
+`;
+
+// Modal components for dialogs
+const ModalOverlay = styled.div`
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10000;
+`;
+
+const ModalContent = styled.div`
+  background: white;
+  border-radius: 8px;
+  padding: 20px;
+  min-width: 400px;
+  max-width: 500px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+`;
+
+const ModalTitle = styled.h3`
+  margin: 0 0 16px 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: #333;
+`;
+
+const ModalInput = styled.input`
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  font-size: 14px;
+  margin-bottom: 12px;
+  box-sizing: border-box;
+  
+  &:focus {
+    outline: none;
+    border-color: #2196F3;
+    box-shadow: 0 0 0 2px rgba(33, 150, 243, 0.2);
+  }
+`;
+
+const ModalLabel = styled.label`
+  display: block;
+  font-size: 13px;
+  color: #666;
+  margin-bottom: 4px;
+`;
+
+const ModalButtons = styled.div`
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+`;
+
+const ModalButton = styled.button<{ primary?: boolean }>`
+  padding: 8px 16px;
+  border-radius: 4px;
+  font-size: 14px;
+  cursor: pointer;
+  border: 1px solid ${props => props.primary ? '#2196F3' : '#d0d0d0'};
+  background: ${props => props.primary ? '#2196F3' : 'white'};
+  color: ${props => props.primary ? 'white' : '#333'};
+  
+  &:hover {
+    background: ${props => props.primary ? '#1976D2' : '#f5f5f5'};
+  }
+`;
+
+const LinkSpan = styled.a`
+  color: #1976D2;
+  text-decoration: underline;
+  cursor: pointer;
+  
+  &:hover {
+    color: #1565C0;
+  }
+`;
+
+const ImageBlock = styled.div`
+  text-align: center;
+  margin: 16px 0;
+  
+  img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 4px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  }
+`;
+
+const FindReplacePanel = styled.div`
+  position: fixed;
+  top: 80px;
+  right: 20px;
+  background: white;
+  border: 1px solid #d0d0d0;
+  border-radius: 8px;
+  padding: 16px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+  z-index: 10000;
+  min-width: 320px;
+`;
+
+const FindReplaceRow = styled.div`
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+  align-items: center;
+`;
+
+const FindReplaceInput = styled.input`
+  flex: 1;
+  padding: 8px 10px;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  font-size: 13px;
+  
+  &:focus {
+    outline: none;
+    border-color: #2196F3;
+  }
+`;
+
+const FindReplaceButton = styled.button`
+  padding: 6px 12px;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  background: white;
+  cursor: pointer;
+  font-size: 12px;
+  
+  &:hover {
+    background: #f5f5f5;
+  }
+  
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+`;
+
+const FindReplaceClose = styled.button`
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 18px;
+  color: #666;
+  
+  &:hover {
+    color: #333;
+  }
+`;
+
+const MatchCount = styled.span`
+  font-size: 12px;
+  color: #666;
+  margin-left: 8px;
+`;
+
+const HighlightSpan = styled.span`
+  background-color: #ffeb3b;
+  border-radius: 2px;
+`;
+
+const VersionHistoryPanel = styled.div`
+  position: fixed;
+  top: 80px;
+  left: 20px;
+  background: white;
+  border: 1px solid #d0d0d0;
+  border-radius: 8px;
+  padding: 16px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+  z-index: 10000;
+  min-width: 280px;
+  max-height: 400px;
+  overflow-y: auto;
+`;
+
+const VersionItem = styled.div<{ isActive?: boolean }>`
+  padding: 8px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  margin-bottom: 4px;
+  background: ${props => props.isActive ? '#e3f2fd' : 'transparent'};
+  border: 1px solid ${props => props.isActive ? '#2196F3' : 'transparent'};
+  
+  &:hover {
+    background: ${props => props.isActive ? '#e3f2fd' : '#f5f5f5'};
+  }
+`;
+
+const VersionTime = styled.div`
+  font-size: 13px;
+  font-weight: 500;
+  color: #333;
+`;
+
+const VersionPreview = styled.div`
+  font-size: 11px;
+  color: #666;
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 `;
 
 const InlineSuggestion = styled.span`
@@ -698,6 +1106,38 @@ const InlineSuggestion = styled.span`
   word-break: break-word;
   color: #666;
   display: inline;
+`;
+
+const TabHint = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 2px 6px;
+  background: rgba(33, 150, 243, 0.1);
+  border: 1px solid rgba(33, 150, 243, 0.3);
+  border-radius: 4px;
+  font-size: 11px;
+  color: #1976D2;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  vertical-align: middle;
+`;
+
+const TabKey = styled.span`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 4px;
+  background: #fff;
+  border: 1px solid rgba(33, 150, 243, 0.4);
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #1565C0;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.1);
 `;
 
 const PrintContainer = styled.div`
@@ -821,6 +1261,16 @@ const AutocompleteSelect = styled(ToolbarSelect)`
   font-size: 12px;
 `;
 
+const ToolbarLabel = styled.span`
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: linear-gradient(120deg, #2196F3, #1565C0);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+`;
+
 const Toolbar: React.FC<ToolbarProps> = ({ 
   onTogglePanel, 
   isPanelOpen
@@ -838,11 +1288,20 @@ const Toolbar: React.FC<ToolbarProps> = ({
     toggleFontSize,
     toggleColor,
     setCustomFontSize,
+    insertLink,
+    insertImage,
+    insertTable,
     undo,
     redo,
     addToChat,
     autocompleteMode,
-    setAutocompleteMode
+    setAutocompleteMode,
+    viewMode,
+    setViewMode,
+    versions,
+    restoreVersion,
+    spellCheckEnabled,
+    setSpellCheckEnabled
   } = context;
   
   const currentInlineStyle = editorState.getCurrentInlineStyle();
@@ -866,9 +1325,34 @@ const Toolbar: React.FC<ToolbarProps> = ({
   const [fontSize, setFontSize] = useState(16);
   
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'edit' | 'read' | 'focus'>('edit');
   const [wordCount, setWordCount] = useState({ words: 0, chars: 0 });
   const [showVersionHistory, setShowVersionHistory] = useState(false);
+  
+  // Update word count when editor content changes
+  useEffect(() => {
+    const text = editorState.getCurrentContent().getPlainText();
+    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+    const chars = text.length;
+    setWordCount({ words, chars });
+  }, [editorState]);
+  
+  // Modal states
+  const [showLinkModal, setShowLinkModal] = useState(false);
+  const [linkUrl, setLinkUrl] = useState('');
+  const [showImageModal, setShowImageModal] = useState(false);
+  const [imageUrl, setImageUrl] = useState('');
+  const [showTableModal, setShowTableModal] = useState(false);
+  const [tableRows, setTableRows] = useState(3);
+  const [tableCols, setTableCols] = useState(3);
+  const [showFindReplace, setShowFindReplace] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [replaceTextValue, setReplaceTextValue] = useState('');
+  const [matchCount, setMatchCount] = useState(0);
+  
+  // Export modal state
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportFileName, setExportFileName] = useState('document');
+  const [exportFormat, setExportFormat] = useState<'txt' | 'md' | 'html' | 'pdf' | 'docx' | 'print'>('pdf');
   
   const [buttonPosition, setButtonPosition] = useState<{ top: number; left: number } | null>(null);
   const editorRef = useRef<Editor>(null);
@@ -1220,15 +1704,140 @@ const Toolbar: React.FC<ToolbarProps> = ({
     };
   };
 
-  const handleExport = (format: string) => {
-    const content = editorState.getCurrentContent().getPlainText();
-    const blob = new Blob([content], { type: 'text/plain' });
+  const handleExport = (format: string, fileName: string = 'document') => {
+    const contentState = editorState.getCurrentContent();
+    const plainText = contentState.getPlainText();
+    const sanitizedFileName = fileName.replace(/[^a-zA-Z0-9-_]/g, '_') || 'document';
+    
+    if (format === 'pdf') {
+      try {
+        // Generate PDF using jsPDF
+        const doc = new jsPDF({
+          orientation: 'portrait',
+          unit: 'pt',
+          format: 'letter'
+        });
+        
+        const pageWidth = doc.internal.pageSize.getWidth(); // 612 pt for letter
+        const pageHeight = doc.internal.pageSize.getHeight(); // 792 pt for letter
+        const margin = 72; // 1 inch margins
+        const maxWidth = pageWidth - (margin * 2); // ~468 pt usable width
+        const fontSize = 12;
+        const lineHeight = fontSize * 1.5; // 18pt line height
+        let y = margin + fontSize; // Start below margin, accounting for text baseline
+        
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(fontSize);
+        
+        // Handle empty text
+        const textToExport = plainText || ' ';
+        
+        // Split by paragraphs first (preserve line breaks)
+        const paragraphs = textToExport.split('\n');
+        
+        for (const paragraph of paragraphs) {
+          // Split each paragraph into lines that fit the page width
+          const lines = doc.splitTextToSize(paragraph || ' ', maxWidth);
+          
+          for (const line of lines) {
+            // Check if we need a new page
+            if (y + lineHeight > pageHeight - margin) {
+              doc.addPage();
+              y = margin + fontSize;
+            }
+            
+            // Use text with maxWidth option to ensure proper wrapping
+            doc.text(line || '', margin, y, { maxWidth: maxWidth });
+            y += lineHeight;
+          }
+        }
+        
+        // Save with custom filename
+        doc.save(`${sanitizedFileName}.pdf`);
+      } catch (error) {
+        console.error('PDF export error:', error);
+        alert('Failed to export PDF. Please try again.');
+      }
+      return;
+    }
+    
+    if (format === 'docx') {
+      try {
+        // Generate Word document using docx library
+        const paragraphs = plainText.split('\n').map(line => 
+          new Paragraph({
+            children: [new TextRun(line || '')],
+          })
+        );
+        
+        const doc = new Document({
+          sections: [{
+            properties: {},
+            children: paragraphs,
+          }],
+        });
+        
+        Packer.toBlob(doc).then(blob => {
+          saveAs(blob, `${sanitizedFileName}.docx`);
+        });
+      } catch (error) {
+        console.error('Word export error:', error);
+        alert('Failed to export Word document. Please try again.');
+      }
+      return;
+    }
+    
+    let content: string;
+    let mimeType: string;
+    
+    switch (format) {
+      case 'html':
+        content = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>${sanitizedFileName}</title>
+  <style>
+    body { font-family: Arial, sans-serif; line-height: 1.6; max-width: 800px; margin: 40px auto; padding: 20px; }
+    h1 { font-size: 2em; margin-bottom: 0.5em; }
+    h2 { font-size: 1.5em; margin-bottom: 0.5em; }
+    h3 { font-size: 1.2em; margin-bottom: 0.5em; }
+    blockquote { border-left: 3px solid #ccc; margin: 1em 0; padding-left: 1em; font-style: italic; }
+    pre { background: #f5f5f5; padding: 1em; border-radius: 4px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+${plainText.split('\n').map(line => `<p>${line || '&nbsp;'}</p>`).join('\n')}
+</body>
+</html>`;
+        mimeType = 'text/html';
+        break;
+      case 'md':
+        content = plainText;
+        mimeType = 'text/markdown';
+        break;
+      default: // txt
+        content = plainText;
+        mimeType = 'text/plain';
+    }
+    
+    const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `document.${format}`;
+    a.download = `${sanitizedFileName}.${format}`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportSubmit = () => {
+    if (exportFormat === 'print') {
+      handlePrint();
+    } else {
+      handleExport(exportFormat, exportFileName);
+    }
+    setShowExportModal(false);
+    setExportFileName('document');
   };
 
   const handleAddToChat = useCallback((text: string) => {
@@ -1244,53 +1853,173 @@ const Toolbar: React.FC<ToolbarProps> = ({
     setButtonPosition(null);
   }, []);
 
-  return (
-    <ToolbarContainer>
-      <ToolbarCenter>
-        <ToolbarGroup>
-          <ToolbarButton onClick={undo} title="Undo (⌘Z)">↶</ToolbarButton>
-          <ToolbarButton onClick={redo} title="Redo (⌘⇧Z)">↷</ToolbarButton>
-          <ToolbarButton onClick={() => setShowVersionHistory(!showVersionHistory)} title="Version History">
-            🕒
-          </ToolbarButton>
-        </ToolbarGroup>
+  // Store the selection before interacting with inputs/selects
+  const savedSelectionRef = useRef(editorState.getSelection());
 
-        <ToolbarGroup>
-          <AutocompleteSelect
-            value={autocompleteMode}
-            onChange={(e) => setAutocompleteMode(e.target.value as AutocompleteMode)}
-            title="Autocomplete Style"
-          >
-            <option value="sentence">Complete Sentences</option>
-            <option value="medium">Medium Style</option>
-            <option value="shakespeare">Shakespeare Mode</option>
-          </AutocompleteSelect>
-        </ToolbarGroup>
+  // Prevent toolbar clicks from stealing focus from editor
+  const handleToolbarMouseDown = (e: React.MouseEvent) => {
+    // Save current selection before any toolbar interaction
+    savedSelectionRef.current = editorState.getSelection();
+    
+    // Don't prevent default for inputs and selects so they still work
+    const target = e.target as HTMLElement;
+    if (target.tagName !== 'INPUT' && target.tagName !== 'SELECT') {
+      e.preventDefault();
+    }
+  };
 
-        <ToolbarGroup>
-          <ToolbarSelect 
-            value={currentFont}
-            onChange={(e) => toggleFontFamily(e.target.value)}
-          >
-            <option value="Arial">Arial</option>
-            <option value="Times">Times New Roman</option>
-            <option value="Georgia">Georgia</option>
-            <option value="Courier">Courier New</option>
-            <option value="Helvetica">Helvetica</option>
-            <option value="Verdana">Verdana</option>
-            <option value="Tahoma">Tahoma</option>
-          </ToolbarSelect>
+  // Restore selection after applying a style
+  const restoreSelection = useCallback(() => {
+    if (savedSelectionRef.current && !savedSelectionRef.current.isCollapsed()) {
+      setTimeout(() => {
+        setEditorState(EditorState.forceSelection(editorState, savedSelectionRef.current));
+      }, 0);
+    }
+  }, [editorState, setEditorState]);
+
+  // Find text in content and count matches
+  const countMatches = useCallback((searchText: string) => {
+    if (!searchText) {
+      setMatchCount(0);
+      return 0;
+    }
+    const content = editorState.getCurrentContent().getPlainText();
+    const regex = new RegExp(searchText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    const matches = content.match(regex);
+    const count = matches ? matches.length : 0;
+    setMatchCount(count);
+    return count;
+  }, [editorState]);
+
+  // Effect to update match count when find text changes
+  useEffect(() => {
+    countMatches(findText);
+  }, [findText, editorState, countMatches]);
+
+  // Replace first occurrence
+  const handleReplace = useCallback(() => {
+    if (!findText) return;
+    
+    const contentState = editorState.getCurrentContent();
+    const blocks = contentState.getBlocksAsArray();
+    
+    for (const block of blocks) {
+      const text = block.getText();
+      const index = text.toLowerCase().indexOf(findText.toLowerCase());
+      
+      if (index !== -1) {
+        const blockKey = block.getKey();
+        const selection = SelectionState.createEmpty(blockKey).merge({
+          anchorOffset: index,
+          focusOffset: index + findText.length,
+        });
+        
+        const newContent = Modifier.replaceText(contentState, selection, replaceTextValue);
+        const newEditorState = EditorState.push(editorState, newContent, 'insert-characters');
+        setEditorState(newEditorState);
+        break;
+      }
+    }
+  }, [editorState, findText, replaceTextValue, setEditorState]);
+
+  // Replace all occurrences
+  const handleReplaceAll = useCallback(() => {
+    if (!findText) return;
+    
+    let contentState = editorState.getCurrentContent();
+    let replaced = true;
+    
+    while (replaced) {
+      replaced = false;
+      const blocks = contentState.getBlocksAsArray();
+      
+      for (const block of blocks) {
+        const text = block.getText();
+        const index = text.toLowerCase().indexOf(findText.toLowerCase());
+        
+        if (index !== -1) {
+          const blockKey = block.getKey();
+          const selection = SelectionState.createEmpty(blockKey).merge({
+            anchorOffset: index,
+            focusOffset: index + findText.length,
+          });
           
+          contentState = Modifier.replaceText(contentState, selection, replaceTextValue);
+          replaced = true;
+          break;
+        }
+      }
+    }
+    
+    const newEditorState = EditorState.push(editorState, contentState, 'insert-characters');
+    setEditorState(newEditorState);
+  }, [editorState, findText, replaceTextValue, setEditorState]);
+
+  return (
+    <>
+    <ToolbarContainer onMouseDown={handleToolbarMouseDown}>
+      <ToolbarCenter>
+        {/* Undo/Redo */}
+        <ToolbarGroup>
+          <ToolbarButton onClick={undo} title="Undo (⌘Z)">Undo</ToolbarButton>
+          <ToolbarButton onClick={redo} title="Redo (⌘⇧Z)">Redo</ToolbarButton>
+        </ToolbarGroup>
+
+        {/* Font controls */}
+        <ToolbarGroup>
+          <ToolbarDropdown className="toolbar-dropdown">
+            <ToolbarButton
+              onClick={() => handleDropdownClick('font')}
+              title="Font family"
+              style={{ minWidth: '80px', justifyContent: 'space-between' }}
+            >
+              {currentFont} ▾
+            </ToolbarButton>
+            <DropdownMenu isOpen={openDropdown === 'font'}>
+              <DropdownItem 
+                className={currentFont === 'Arial' ? 'active' : ''}
+                onClick={() => { toggleFontFamily('Arial'); setOpenDropdown(null); }}
+                style={{ fontFamily: 'Arial' }}
+              >
+                Arial
+              </DropdownItem>
+              <DropdownItem 
+                className={currentFont === 'Times' ? 'active' : ''}
+                onClick={() => { toggleFontFamily('Times'); setOpenDropdown(null); }}
+                style={{ fontFamily: 'Times New Roman, Times, serif' }}
+              >
+                Times
+              </DropdownItem>
+              <DropdownItem 
+                className={currentFont === 'Georgia' ? 'active' : ''}
+                onClick={() => { toggleFontFamily('Georgia'); setOpenDropdown(null); }}
+                style={{ fontFamily: 'Georgia, serif' }}
+              >
+                Georgia
+              </DropdownItem>
+              <DropdownItem 
+                className={currentFont === 'Courier' ? 'active' : ''}
+                onClick={() => { toggleFontFamily('Courier'); setOpenDropdown(null); }}
+                style={{ fontFamily: 'Courier New, Courier, monospace' }}
+              >
+                Courier
+              </DropdownItem>
+            </DropdownMenu>
+          </ToolbarDropdown>
           <ToolbarInput
             type="number"
             min="8"
             max="72"
             value={fontSize}
-            onChange={handleFontSizeChange}
+            onChange={(e) => {
+              handleFontSizeChange(e);
+              restoreSelection();
+            }}
             title="Font Size"
           />
         </ToolbarGroup>
 
+        {/* Basic formatting */}
         <ToolbarGroup>
           <ToolbarButton
             className={currentInlineStyle.has('BOLD') ? 'active' : ''}
@@ -1313,22 +2042,16 @@ const Toolbar: React.FC<ToolbarProps> = ({
           >
             U
           </ToolbarButton>
-          <ToolbarButton
-            className={currentInlineStyle.has('STRIKETHROUGH') ? 'active' : ''}
-            onClick={() => toggleInlineStyle('STRIKETHROUGH')}
-            title="Strikethrough"
-          >
-            S
-          </ToolbarButton>
         </ToolbarGroup>
 
+        {/* Colors */}
         <ToolbarGroup>
           <ToolbarDropdown className="toolbar-dropdown">
             <ToolbarButton
               onClick={() => handleDropdownClick('text-color')}
               title="Text Color"
             >
-              A▾
+              Color ▾
             </ToolbarButton>
             <ColorPickerDropdown isOpen={openDropdown === 'text-color'}>
               <ColorSection>
@@ -1361,9 +2084,9 @@ const Toolbar: React.FC<ToolbarProps> = ({
           <ToolbarDropdown className="toolbar-dropdown">
             <ToolbarButton
               onClick={() => handleDropdownClick('highlight')}
-              title="Highlight Color"
+              title="Highlight text"
             >
-              ⬚▾
+              Highlight ▾
             </ToolbarButton>
             <ColorPickerDropdown isOpen={openDropdown === 'highlight'}>
               <ColorSection>
@@ -1383,110 +2106,53 @@ const Toolbar: React.FC<ToolbarProps> = ({
           </ToolbarDropdown>
         </ToolbarGroup>
 
-        <ToolbarGroup>
-          <ToolbarButton
-            className={currentAlignment === 'left' ? 'active' : ''}
-            onClick={() => toggleTextAlign('left')}
-            title="Align Left"
-          >
-            ←
-          </ToolbarButton>
-          <ToolbarButton
-            className={currentAlignment === 'center' ? 'active' : ''}
-            onClick={() => toggleTextAlign('center')}
-            title="Align Center"
-          >
-            ↔
-          </ToolbarButton>
-          <ToolbarButton
-            className={currentAlignment === 'right' ? 'active' : ''}
-            onClick={() => toggleTextAlign('right')}
-            title="Align Right"
-          >
-            →
-          </ToolbarButton>
-          <ToolbarButton
-            className={currentAlignment === 'justify' ? 'active' : ''}
-            onClick={() => toggleTextAlign('justify')}
-            title="Justify"
-          >
-            ⇔
-          </ToolbarButton>
-        </ToolbarGroup>
-
-        <ToolbarGroup>
-          <ToolbarButton
-            className={blockType === 'unordered-list-item' ? 'active' : ''}
-            onClick={() => toggleBlockType('unordered-list-item')}
-            title="Bullet List"
-          >
-            •
-          </ToolbarButton>
-          <ToolbarButton
-            className={blockType === 'ordered-list-item' ? 'active' : ''}
-            onClick={() => toggleBlockType('ordered-list-item')}
-            title="Numbered List"
-          >
-            1.
-          </ToolbarButton>
-          <ToolbarButton
-            onClick={() => console.log('Decrease indent')}
-            title="Decrease Indent"
-          >
-            ←|
-          </ToolbarButton>
-          <ToolbarButton
-            onClick={() => console.log('Increase indent')}
-            title="Increase Indent"
-          >
-            |→
-          </ToolbarButton>
-        </ToolbarGroup>
-
+        {/* Paragraph formatting dropdown */}
         <ToolbarGroup>
           <ToolbarDropdown className="toolbar-dropdown">
             <ToolbarButton
-              onClick={() => handleDropdownClick('insert')}
-              title="Insert"
+              onClick={() => handleDropdownClick('paragraph')}
+              title="Paragraph formatting options"
             >
-              +▾
+              Format ▾
             </ToolbarButton>
-            <DropdownMenu isOpen={openDropdown === 'insert'}>
-              <DropdownItem onClick={() => console.log('Insert Table')}>
-                ⊞ Table
-              </DropdownItem>
-              <DropdownItem onClick={() => console.log('Insert Image')}>
-                🖼 Image
-              </DropdownItem>
-              <DropdownItem onClick={() => console.log('Insert Link')}>
-                🔗 Link
-              </DropdownItem>
-              <DropdownItem onClick={() => console.log('Insert Page Break')}>
-                ⊟ Page Break
-              </DropdownItem>
-              <DropdownItem onClick={() => console.log('Insert Special Character')}>
-                Ω Special Character
-              </DropdownItem>
-              <DropdownItem onClick={() => console.log('Insert Date')}>
-                📅 Date
-              </DropdownItem>
-              <DropdownItem onClick={() => console.log('Insert Time')}>
-                🕒 Time
-              </DropdownItem>
-            </DropdownMenu>
-          </ToolbarDropdown>
-        </ToolbarGroup>
-
-        <ToolbarGroup>
-          <ToolbarDropdown className="toolbar-dropdown">
-            <ToolbarButton
-              onClick={() => handleDropdownClick('format')}
-              title="Advanced Format"
-            >
-              ¶▾
-            </ToolbarButton>
-            <DropdownMenu isOpen={openDropdown === 'format'}>
+            <DropdownMenu isOpen={openDropdown === 'paragraph'}>
               <DropdownItem
+                className={currentAlignment === 'left' ? 'active' : ''}
+                onClick={() => toggleTextAlign('left')}
+              >
+                ← Align Left
+              </DropdownItem>
+              <DropdownItem
+                className={currentAlignment === 'center' ? 'active' : ''}
+                onClick={() => toggleTextAlign('center')}
+              >
+                ↔ Align Center
+              </DropdownItem>
+              <DropdownItem
+                className={currentAlignment === 'right' ? 'active' : ''}
+                onClick={() => toggleTextAlign('right')}
+              >
+                → Align Right
+              </DropdownItem>
+              <DropdownItem
+                className={currentAlignment === 'justify' ? 'active' : ''}
+                onClick={() => toggleTextAlign('justify')}
+              >
+                ⇔ Justify
+              </DropdownItem>
+              <DropdownItem style={{ borderTop: '1px solid #e0e0e0', marginTop: '4px', paddingTop: '6px' }}
+                className={blockType === 'unordered-list-item' ? 'active' : ''}
+                onClick={() => toggleBlockType('unordered-list-item')}
+              >
+                • Bullet List
+              </DropdownItem>
+              <DropdownItem
+                className={blockType === 'ordered-list-item' ? 'active' : ''}
+                onClick={() => toggleBlockType('ordered-list-item')}
+              >
+                1. Numbered List
+              </DropdownItem>
+              <DropdownItem style={{ borderTop: '1px solid #e0e0e0', marginTop: '4px', paddingTop: '6px' }}
                 className={blockType === 'header-one' ? 'active' : ''}
                 onClick={() => toggleBlockType('header-one')}
               >
@@ -1516,124 +2182,425 @@ const Toolbar: React.FC<ToolbarProps> = ({
               >
                 {'</>'} Code Block
               </DropdownItem>
-              <DropdownItem
-                className={currentInlineStyle.has('SUBSCRIPT') ? 'active' : ''}
-                onClick={() => toggleInlineStyle('SUBSCRIPT')}
-              >
-                X₂ Subscript
+            </DropdownMenu>
+          </ToolbarDropdown>
+        </ToolbarGroup>
+
+        {/* Insert dropdown */}
+        <ToolbarGroup>
+          <ToolbarDropdown className="toolbar-dropdown">
+            <ToolbarButton
+              onClick={() => handleDropdownClick('insert')}
+              title="Insert elements"
+            >
+              Insert ▾
+            </ToolbarButton>
+            <DropdownMenu isOpen={openDropdown === 'insert'}>
+              <DropdownItem onClick={() => { setShowTableModal(true); setOpenDropdown(null); }}>
+                ⊞ Table
               </DropdownItem>
-              <DropdownItem
-                className={currentInlineStyle.has('SUPERSCRIPT') ? 'active' : ''}
-                onClick={() => toggleInlineStyle('SUPERSCRIPT')}
-              >
-                X² Superscript
+              <DropdownItem onClick={() => { setShowImageModal(true); setOpenDropdown(null); }}>
+                🖼 Image
+              </DropdownItem>
+              <DropdownItem onClick={() => { setShowLinkModal(true); setOpenDropdown(null); }}>
+                🔗 Link
               </DropdownItem>
             </DropdownMenu>
           </ToolbarDropdown>
         </ToolbarGroup>
 
+        {/* AI/Chat */}
         <ToolbarGroup>
-          <ToolbarButton
-            onClick={() => console.log('Find/Replace')}
-            title="Find/Replace (⌘F)"
-          >
-            🔍
-          </ToolbarButton>
-          <ToolbarButton
-            onClick={() => console.log('Spell Check')}
-            title="Spell Check"
-          >
-            ✓
-          </ToolbarButton>
-        </ToolbarGroup>
-
-        <ToolbarGroup>
-          <ToolbarButton
-            onClick={() => {
-              const selection = editorState.getSelection();
-              if (!selection.isCollapsed() && addToChat) {
-                const content = editorState.getCurrentContent();
-                const block = content.getBlockForKey(selection.getStartKey());
-                const text = block.getText().slice(selection.getStartOffset(), selection.getEndOffset()).trim();
-                addToChat(text);
-                // Clear the selection
-                const newSelection = selection.merge({
-                  anchorOffset: selection.getEndOffset(),
-                  focusOffset: selection.getEndOffset(),
-                });
-                setEditorState(EditorState.forceSelection(editorState, newSelection));
-              }
-            }}
-            title="Add selected text to chat"
-          >
-            💬
-          </ToolbarButton>
+          <ToolbarLabel>Autocomplete Mode:</ToolbarLabel>
+          <ToolbarDropdown className="toolbar-dropdown">
+            <ToolbarButton
+              onClick={() => handleDropdownClick('autocomplete')}
+              title="AI writing style for autocomplete suggestions"
+              style={{ minWidth: '160px', justifyContent: 'space-between' }}
+            >
+              {autocompleteMode === 'off' ? 'Off' :
+               autocompleteMode === 'sentence' ? 'Sentence Completion' : 
+               autocompleteMode === 'medium' ? 'Paragraph Completion' : 'Shakespeare Mode'} ▾
+            </ToolbarButton>
+            <DropdownMenu isOpen={openDropdown === 'autocomplete'}>
+              <DropdownItem 
+                className={autocompleteMode === 'off' ? 'active' : ''}
+                onClick={() => { setAutocompleteMode('off'); setOpenDropdown(null); }}
+              >
+                Off
+              </DropdownItem>
+              <DropdownItem 
+                className={autocompleteMode === 'sentence' ? 'active' : ''}
+                onClick={() => { setAutocompleteMode('sentence'); setOpenDropdown(null); }}
+              >
+                Sentence Completion
+              </DropdownItem>
+              <DropdownItem 
+                className={autocompleteMode === 'medium' ? 'active' : ''}
+                onClick={() => { setAutocompleteMode('medium'); setOpenDropdown(null); }}
+              >
+                Paragraph Completion
+              </DropdownItem>
+              <DropdownItem 
+                className={autocompleteMode === 'shakespeare' ? 'active' : ''}
+                onClick={() => { setAutocompleteMode('shakespeare'); setOpenDropdown(null); }}
+              >
+                Shakespeare Mode
+              </DropdownItem>
+            </DropdownMenu>
+          </ToolbarDropdown>
         </ToolbarGroup>
       </ToolbarCenter>
 
       <ToolbarRight>
-        {/* Word count */}
-        <CountBadge title="Word and character count">
-          <span>{wordCount.words} words</span>
-          <span>•</span>
-          <span>{wordCount.chars} chars</span>
+        {/* Word count - compact */}
+        <CountBadge title="Word count">
+          <span>{wordCount.words}w</span>
         </CountBadge>
 
-        {/* View modes */}
+        {/* More options dropdown */}
         <ToolbarGroup>
-          <ViewModeButton
-            active={viewMode === 'edit'}
-            onClick={() => setViewMode('edit')}
-            title="Edit Mode"
-          >
-            ✎
-          </ViewModeButton>
-          <ViewModeButton
-            active={viewMode === 'read'}
-            onClick={() => setViewMode('read')}
-            title="Read Mode"
-          >
-            👁
-          </ViewModeButton>
-          <ViewModeButton
-            active={viewMode === 'focus'}
-            onClick={() => setViewMode('focus')}
-            title="Focus Mode"
-          >
-            ⚡
-          </ViewModeButton>
+          <ToolbarDropdown className="toolbar-dropdown">
+            <ToolbarButton
+              onClick={() => handleDropdownClick('more')}
+              title="More options"
+            >
+              More ▾
+            </ToolbarButton>
+            <DropdownMenu isOpen={openDropdown === 'more'}>
+              <DropdownItem onClick={() => setShowVersionHistory(!showVersionHistory)}>
+                🕒 Version History
+              </DropdownItem>
+              <DropdownItem onClick={() => { setShowFindReplace(true); setOpenDropdown(null); }}>
+                🔍 Find & Replace
+              </DropdownItem>
+              <DropdownItem 
+                className={spellCheckEnabled ? 'active' : ''}
+                onClick={() => { setSpellCheckEnabled(!spellCheckEnabled); setOpenDropdown(null); }}
+              >
+                ✓ Spell Check {spellCheckEnabled ? '(On)' : '(Off)'}
+              </DropdownItem>
+              <DropdownItem style={{ borderTop: '1px solid #e0e0e0', marginTop: '4px', paddingTop: '6px' }}
+                className={viewMode === 'edit' ? 'active' : ''}
+                onClick={() => setViewMode('edit')}
+              >
+                ✎ Edit Mode
+              </DropdownItem>
+              <DropdownItem
+                className={viewMode === 'read' ? 'active' : ''}
+                onClick={() => setViewMode('read')}
+              >
+                👁 Read Mode
+              </DropdownItem>
+              <DropdownItem
+                className={viewMode === 'focus' ? 'active' : ''}
+                onClick={() => setViewMode('focus')}
+              >
+                ⚡ Focus Mode
+              </DropdownItem>
+            </DropdownMenu>
+          </ToolbarDropdown>
         </ToolbarGroup>
 
         {/* Export and print */}
         <ToolbarGroup>
-          <ToolbarDropdown className="toolbar-dropdown">
-            <ToolbarButton
-              onClick={() => handleDropdownClick('export')}
-              title="Export"
-            >
-              ↓
-            </ToolbarButton>
-            <DropdownMenu isOpen={openDropdown === 'export'}>
-              <DropdownItem onClick={() => handleExport('txt')}>
-                📄 Plain Text (.txt)
-              </DropdownItem>
-              <DropdownItem onClick={() => handleExport('md')}>
-                📝 Markdown (.md)
-              </DropdownItem>
-              <DropdownItem onClick={() => handleExport('html')}>
-                🌐 HTML (.html)
-              </DropdownItem>
-              <DropdownItem onClick={() => handleExport('pdf')}>
-                📑 PDF (.pdf)
-              </DropdownItem>
-            </DropdownMenu>
-          </ToolbarDropdown>
-          <ToolbarButton onClick={handlePrint} title="Print (⌘P)">
-            🖨
+          <ToolbarButton
+            onClick={() => setShowExportModal(true)}
+            title="Export or print document"
+            style={{
+              minWidth: '100px',
+              background: 'linear-gradient(white, white) padding-box, linear-gradient(135deg, #2196F3, #1565C0) border-box',
+              border: '2px solid transparent',
+              borderRadius: '6px',
+              fontWeight: 600,
+              color: '#1565C0'
+            }}
+          >
+            Export
           </ToolbarButton>
         </ToolbarGroup>
       </ToolbarRight>
     </ToolbarContainer>
+
+      {/* Export Modal */}
+      {showExportModal && (
+        <ModalOverlay onClick={() => setShowExportModal(false)}>
+          <ModalContent onClick={(e) => e.stopPropagation()} style={{ maxWidth: '400px' }}>
+            <ModalTitle>Export Document</ModalTitle>
+            
+            <ModalLabel>File Name</ModalLabel>
+            <ModalInput
+              type="text"
+              value={exportFileName}
+              onChange={(e) => setExportFileName(e.target.value)}
+              placeholder="Enter file name"
+              autoFocus
+            />
+            
+            <ModalLabel style={{ marginTop: '16px' }}>Format</ModalLabel>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', padding: '8px', borderRadius: '6px', background: exportFormat === 'pdf' ? '#e3f2fd' : 'transparent' }}>
+                <input
+                  type="radio"
+                  name="exportFormat"
+                  checked={exportFormat === 'pdf'}
+                  onChange={() => setExportFormat('pdf')}
+                />
+                <span>📑 PDF Document (.pdf)</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', padding: '8px', borderRadius: '6px', background: exportFormat === 'docx' ? '#e3f2fd' : 'transparent' }}>
+                <input
+                  type="radio"
+                  name="exportFormat"
+                  checked={exportFormat === 'docx'}
+                  onChange={() => setExportFormat('docx')}
+                />
+                <span>📘 Word Document (.docx)</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', padding: '8px', borderRadius: '6px', background: exportFormat === 'txt' ? '#e3f2fd' : 'transparent' }}>
+                <input
+                  type="radio"
+                  name="exportFormat"
+                  checked={exportFormat === 'txt'}
+                  onChange={() => setExportFormat('txt')}
+                />
+                <span>📄 Plain Text (.txt)</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', padding: '8px', borderRadius: '6px', background: exportFormat === 'md' ? '#e3f2fd' : 'transparent' }}>
+                <input
+                  type="radio"
+                  name="exportFormat"
+                  checked={exportFormat === 'md'}
+                  onChange={() => setExportFormat('md')}
+                />
+                <span>📝 Markdown (.md)</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', padding: '8px', borderRadius: '6px', background: exportFormat === 'html' ? '#e3f2fd' : 'transparent' }}>
+                <input
+                  type="radio"
+                  name="exportFormat"
+                  checked={exportFormat === 'html'}
+                  onChange={() => setExportFormat('html')}
+                />
+                <span>🌐 HTML Document (.html)</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', padding: '8px', borderRadius: '6px', background: exportFormat === 'print' ? '#e3f2fd' : 'transparent', borderTop: '1px solid #e0e0e0', marginTop: '8px', paddingTop: '12px' }}>
+                <input
+                  type="radio"
+                  name="exportFormat"
+                  checked={exportFormat === 'print'}
+                  onChange={() => setExportFormat('print')}
+                />
+                <span>🖨️ Print Document</span>
+              </label>
+            </div>
+            
+            <ModalButtons>
+              <ModalButton onClick={() => setShowExportModal(false)}>
+                Cancel
+              </ModalButton>
+              <ModalButton 
+                primary 
+                onClick={handleExportSubmit}
+                disabled={exportFormat !== 'print' && !exportFileName.trim()}
+              >
+                {exportFormat === 'print' ? 'Print' : 'Download'}
+              </ModalButton>
+            </ModalButtons>
+          </ModalContent>
+        </ModalOverlay>
+      )}
+
+      {/* Link Modal */}
+      {showLinkModal && (
+        <ModalOverlay onClick={() => setShowLinkModal(false)}>
+          <ModalContent onClick={(e) => e.stopPropagation()}>
+            <ModalTitle>Insert Link</ModalTitle>
+            <ModalLabel>URL</ModalLabel>
+            <ModalInput
+              type="url"
+              placeholder="https://example.com"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && linkUrl.trim()) {
+                  insertLink(linkUrl.trim());
+                  setLinkUrl('');
+                  setShowLinkModal(false);
+                }
+              }}
+            />
+            <ModalButtons>
+              <ModalButton onClick={() => { setShowLinkModal(false); setLinkUrl(''); }}>
+                Cancel
+              </ModalButton>
+              <ModalButton 
+                primary 
+                onClick={() => {
+                  if (linkUrl.trim()) {
+                    insertLink(linkUrl.trim());
+                    setLinkUrl('');
+                    setShowLinkModal(false);
+                  }
+                }}
+              >
+                Insert
+              </ModalButton>
+            </ModalButtons>
+          </ModalContent>
+        </ModalOverlay>
+      )}
+
+      {/* Image Modal */}
+      {showImageModal && (
+        <ModalOverlay onClick={() => setShowImageModal(false)}>
+          <ModalContent onClick={(e) => e.stopPropagation()}>
+            <ModalTitle>Insert Image</ModalTitle>
+            <ModalLabel>Image URL</ModalLabel>
+            <ModalInput
+              type="url"
+              placeholder="https://example.com/image.jpg"
+              value={imageUrl}
+              onChange={(e) => setImageUrl(e.target.value)}
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && imageUrl.trim()) {
+                  insertImage(imageUrl.trim());
+                  setImageUrl('');
+                  setShowImageModal(false);
+                }
+              }}
+            />
+            <ModalButtons>
+              <ModalButton onClick={() => { setShowImageModal(false); setImageUrl(''); }}>
+                Cancel
+              </ModalButton>
+              <ModalButton 
+                primary 
+                onClick={() => {
+                  if (imageUrl.trim()) {
+                    insertImage(imageUrl.trim());
+                    setImageUrl('');
+                    setShowImageModal(false);
+                  }
+                }}
+              >
+                Insert
+              </ModalButton>
+            </ModalButtons>
+          </ModalContent>
+        </ModalOverlay>
+      )}
+
+      {/* Table Modal */}
+      {showTableModal && (
+        <ModalOverlay onClick={() => setShowTableModal(false)}>
+          <ModalContent onClick={(e) => e.stopPropagation()}>
+            <ModalTitle>Insert Table</ModalTitle>
+            <div style={{ display: 'flex', gap: '16px' }}>
+              <div style={{ flex: 1 }}>
+                <ModalLabel>Rows</ModalLabel>
+                <ModalInput
+                  type="number"
+                  min="1"
+                  max="20"
+                  value={tableRows}
+                  onChange={(e) => setTableRows(Math.max(1, parseInt(e.target.value) || 1))}
+                  autoFocus
+                />
+              </div>
+              <div style={{ flex: 1 }}>
+                <ModalLabel>Columns</ModalLabel>
+                <ModalInput
+                  type="number"
+                  min="1"
+                  max="10"
+                  value={tableCols}
+                  onChange={(e) => setTableCols(Math.max(1, parseInt(e.target.value) || 1))}
+                />
+              </div>
+            </div>
+            <ModalButtons>
+              <ModalButton onClick={() => setShowTableModal(false)}>
+                Cancel
+              </ModalButton>
+              <ModalButton 
+                primary 
+                onClick={() => {
+                  insertTable(tableRows, tableCols);
+                  setShowTableModal(false);
+                }}
+              >
+                Insert
+              </ModalButton>
+            </ModalButtons>
+          </ModalContent>
+        </ModalOverlay>
+      )}
+
+      {/* Find & Replace Panel */}
+      {showFindReplace && (
+        <FindReplacePanel>
+          <FindReplaceClose onClick={() => setShowFindReplace(false)}>×</FindReplaceClose>
+          <div style={{ fontWeight: 600, marginBottom: '12px' }}>Find & Replace</div>
+          <FindReplaceRow>
+            <FindReplaceInput
+              type="text"
+              placeholder="Find..."
+              value={findText}
+              onChange={(e) => setFindText(e.target.value)}
+              autoFocus
+            />
+            <MatchCount>{matchCount} found</MatchCount>
+          </FindReplaceRow>
+          <FindReplaceRow>
+            <FindReplaceInput
+              type="text"
+              placeholder="Replace with..."
+              value={replaceTextValue}
+              onChange={(e) => setReplaceTextValue(e.target.value)}
+            />
+          </FindReplaceRow>
+          <FindReplaceRow>
+            <FindReplaceButton onClick={handleReplace} disabled={!findText || matchCount === 0}>
+              Replace
+            </FindReplaceButton>
+            <FindReplaceButton onClick={handleReplaceAll} disabled={!findText || matchCount === 0}>
+              Replace All
+            </FindReplaceButton>
+          </FindReplaceRow>
+        </FindReplacePanel>
+      )}
+
+      {/* Version History Panel */}
+      {showVersionHistory && (
+        <VersionHistoryPanel>
+          <FindReplaceClose onClick={() => setShowVersionHistory(false)}>×</FindReplaceClose>
+          <div style={{ fontWeight: 600, marginBottom: '12px' }}>Version History</div>
+          {versions.length === 0 ? (
+            <div style={{ color: '#666', fontSize: '13px' }}>
+              No versions saved yet. Versions are saved automatically as you type.
+            </div>
+          ) : (
+            versions.map((version) => (
+              <VersionItem 
+                key={version.id}
+                onClick={() => {
+                  restoreVersion(version.id);
+                  setShowVersionHistory(false);
+                }}
+              >
+                <VersionTime>
+                  {version.timestamp.toLocaleTimeString()} - {version.timestamp.toLocaleDateString()}
+                </VersionTime>
+                <VersionPreview>{version.preview || '(empty)'}</VersionPreview>
+              </VersionItem>
+            ))
+          )}
+        </VersionHistoryPanel>
+      )}
+    </>
   );
 };
 
@@ -1746,19 +2713,35 @@ const useOpenAI = (apiKey: string | undefined) => {
         let temperature;
         let tokens;
 
+        // Smart context-aware base prompt that analyzes the document
+        const contextAwareBase = `You are an intelligent writing assistant. Before completing, ANALYZE the document to understand:
+1. DOCUMENT TYPE: Is this an essay, story, email, report, poem, script, code, letter, blog post, academic paper, etc.?
+2. WRITING STYLE: Is it formal, casual, technical, creative, journalistic, conversational?
+3. TONE: Serious, humorous, professional, intimate, dramatic, objective?
+4. VOICE: First person, third person, active, passive?
+5. SPECIAL PATTERNS: Poetry (check for rhyme scheme, meter, stanza patterns), lists, dialogue, technical terminology?
+
+MATCH the user's exact style, vocabulary level, sentence structure, and patterns. If it's poetry, maintain the rhyme scheme and meter. If formal, stay formal. If casual, stay casual.`;
+
         switch (mode) {
           case 'shakespeare':
-            systemPrompt = "You autocomplete documents. You receive context showing what's been written. Continue the SAME document with multiple paragraphs that directly follow from and expand on the existing content. Stay on topic - don't start new unrelated stories. Write extensively but always as a natural continuation of what the user wrote. Output ONLY the continuation text.";
+            systemPrompt = `${contextAwareBase}
+
+Continue the document with multiple paragraphs that directly follow from and expand on the existing content. Stay on topic - don't start new unrelated stories. Write extensively but always as a natural continuation matching the detected style and type. Output ONLY the continuation text.`;
             temperature = 0.7;
             tokens = 600;
             break;
           case 'sentence':
-            systemPrompt = "You autocomplete documents. You receive: [Earlier in document:], [Previous paragraph:], and [Current paragraph to continue:]. Complete the current sentence only. If [Start new paragraph here], write just one sentence that follows from the previous paragraph. Output ONLY the new text.";
+            systemPrompt = `${contextAwareBase}
+
+Complete the current sentence only. Match the writing style exactly. If poetry, maintain the rhyme/meter. If technical, use precise terminology. If [Start new paragraph here], write just one sentence that follows logically. Output ONLY the new text - no quotes, no explanations.`;
             temperature = 0.7;
             tokens = maxTokens;
             break;
           case 'medium':
-            systemPrompt = "You autocomplete documents. You receive: [Earlier in document:], [Previous paragraph:], and [Current paragraph to continue:]. Continue naturally with a few sentences or a short paragraph based on context. Output ONLY the new text.";
+            systemPrompt = `${contextAwareBase}
+
+Continue naturally with a few sentences or a short paragraph. Match the document's style, tone, and patterns exactly. Output ONLY the new text.`;
             temperature = 0.6;
             tokens = 200;
             break;
@@ -1880,7 +2863,7 @@ const Content: React.FC = () => {
   const context = useContext(EditorContext);
   if (!context) throw new Error('Content must be used within EditorProvider');
   
-  const { editorState, setEditorState, handleBeforeInput, addToChat, autocompleteMode } = context;
+  const { editorState, setEditorState, handleBeforeInput, addToChat, autocompleteMode, viewMode, spellCheckEnabled } = context;
   const editorRef = useRef<Editor>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [buttonPosition, setButtonPosition] = useState<{ top: number; left: number } | null>(null);
@@ -1889,6 +2872,10 @@ const Content: React.FC = () => {
   const { openai, getCompletion, error } = useOpenAI(process.env.REACT_APP_OPENAI_API_KEY);
   const { suggestion, updateSuggestion, clearSuggestion } = useSuggestionState();
   const [isRequesting, setIsRequesting] = useState(false);
+  
+  // Ref for debounced suggestion refresh - triggers after user stops typing
+  const lastContentRef = useRef<string>('');
+  const pendingRefreshRef = useRef<NodeJS.Timeout | null>(null);
 
   // Improved selection handling with memoization
   const handleSelectionChange = useCallback(() => {
@@ -2082,6 +3069,13 @@ const Content: React.FC = () => {
       clearSuggestion();
     }
     
+    // Clear suggestion if document is empty - just show placeholder
+    const allBlocksForCheck = content.getBlocksAsArray();
+    const documentHasText = allBlocksForCheck.some(b => b.getText().trim().length > 0);
+    if (!documentHasText) {
+      clearSuggestion();
+    }
+    
     // Don't return early - continue to check if we should request a new suggestion
 
     if (suggestion && text.slice(suggestion.startOffset) !== suggestion.text.slice(0, text.length - suggestion.startOffset)) {
@@ -2154,7 +3148,8 @@ const Content: React.FC = () => {
           updateSuggestion({
             text: processedSuggestion,
             startOffset: cursorPosition,
-            endOffset: cursorPosition + processedSuggestion.length
+            endOffset: cursorPosition + processedSuggestion.length,
+            blockKey: selection.getStartKey() // Store the block where suggestion was created
           });
         }
       } catch (err) {
@@ -2170,13 +3165,31 @@ const Content: React.FC = () => {
     const currentBlockIndex = allBlocks.findIndex(b => b.getKey() === block.getKey());
     const hasDocContext = allBlocks.some((b, i) => i < currentBlockIndex && b.getText().trim());
     
-    const shouldRequest = isAtEndOfBlock && 
+    // Check if document has ANY text at all
+    const hasAnyText = allBlocks.some(b => b.getText().trim().length > 0);
+    
+    const shouldRequest = hasAnyText && isAtEndOfBlock && 
       (text.trim().length >= 2 || (text.trim().length === 0 && hasDocContext)) &&
       (!suggestion || text.length <= suggestion.startOffset);
     
-    if (shouldRequest) {
-      // Faster debounce for better responsiveness
-      debounce(requestSuggestion, 200)();
+    // Cancel any pending refresh timeout
+    if (pendingRefreshRef.current) {
+      clearTimeout(pendingRefreshRef.current);
+      pendingRefreshRef.current = null;
+    }
+    
+    // Track full content including spaces for change detection
+    const fullBlockText = block.getText();
+    const contentChanged = fullBlockText !== lastContentRef.current;
+    lastContentRef.current = fullBlockText;
+    
+    // Always schedule a refresh after ANY change (including spaces)
+    if (shouldRequest || contentChanged) {
+      pendingRefreshRef.current = setTimeout(() => {
+        if (!isRequesting) {
+          requestSuggestion();
+        }
+      }, 400); // Consistent delay for all refreshes
     }
 
     setEditorState(newState);
@@ -2246,9 +3259,19 @@ const Content: React.FC = () => {
     handleSelectionChange();
   }, [handleSelectionChange]);
 
+  // Focus mode styles
+  const focusModeStyles: React.CSSProperties = viewMode === 'focus' ? {
+    maxWidth: '700px',
+    margin: '0 auto',
+    padding: '40px',
+    background: '#fafafa',
+    minHeight: '100%',
+    boxShadow: 'inset 0 0 100px rgba(0,0,0,0.03)'
+  } : {};
+
   return (
-    <EditorContainer zoom={1}>
-      {error && (
+    <EditorContainer zoom={1} style={focusModeStyles}>
+      {error && viewMode !== 'focus' && (
         <div style={{ 
           position: 'absolute', 
           top: 0, 
@@ -2269,14 +3292,14 @@ const Content: React.FC = () => {
           position: 'relative',
           minHeight: 'inherit',
           height: '100%',
-          cursor: 'text',
+          cursor: viewMode === 'read' ? 'default' : 'text',
           display: 'flex',
           flexDirection: 'column'
         }}
         onClick={handleSelectionChange}
         autoCorrect="off"
         autoCapitalize="off"
-        spellCheck={false}
+        spellCheck={spellCheckEnabled}
       >
         <Editor
           ref={editorRef}
@@ -2284,8 +3307,37 @@ const Content: React.FC = () => {
           onChange={handleEditorChange}
           handleKeyCommand={handleEditorKeyCommand}
           keyBindingFn={keyBindingFn}
+          customStyleMap={customStyleMap}
+          readOnly={viewMode === 'read'}
+          blockRendererFn={(block) => blockRendererFn(block, { getEditorState: () => editorState })}
+          customStyleFn={(style) => {
+            // Handle dynamic color styles - style is an OrderedSet of style strings
+            const styles: React.CSSProperties = {};
+            style.forEach((s?: string) => {
+              if (s && s.startsWith('COLOR-')) {
+                styles.color = `#${s.replace('COLOR-', '')}`;
+              }
+            });
+            return styles;
+          }}
+          blockStyleFn={(block) => {
+            const data = block.getData();
+            const classes: string[] = [];
+            
+            const font = data.get('fontFamily');
+            if (font) {
+              classes.push(`font-${font.toLowerCase()}`);
+            }
+            
+            const align = data.get('textAlign');
+            if (align) {
+              classes.push(`text-${align}`);
+            }
+            
+            return classes.join(' ');
+          }}
           placeholder="Start typing..."
-          spellCheck={false}
+          spellCheck={spellCheckEnabled}
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="off"
@@ -2388,7 +3440,8 @@ const Content: React.FC = () => {
                   {(() => {
                     const blocks: JSX.Element[] = [];
                     const blockMap = editorState.getCurrentContent().getBlockMap();
-                    const currentKey = editorState.getSelection().getStartKey();
+                    // Use the stored blockKey from when suggestion was created, not current selection
+                    const suggestionBlockKey = suggestion.blockKey;
                     
                     // Get actual Draft.js blocks to copy their page break margins
                     const actualBlocks = containerRef.current?.querySelectorAll('[data-block="true"]');
@@ -2404,14 +3457,14 @@ const Content: React.FC = () => {
                     blockMap.forEach((block, key) => {
                       if (!block || !key) return;
                       
-                      const isCurrentBlock = key === currentKey;
+                      const isSuggestionBlock = key === suggestionBlockKey;
                       const blockText = block.getText();
                       const currentIndex = blockIndex++;
                       
                       // Get the page break margin from the actual block (if any)
                       const pageBreakMargin = blockMargins.get(currentIndex) || '';
                       
-                      // For the current block, show hidden text + inline suggestion
+                      // For the suggestion block, show hidden text + inline suggestion
                       // For other blocks, just show the hidden text for spacing
                       blocks.push(
                         <div key={key} style={{ 
@@ -2420,7 +3473,7 @@ const Content: React.FC = () => {
                           whiteSpace: 'pre-wrap',
                           marginBottom: pageBreakMargin || undefined
                         }}>
-                          {isCurrentBlock ? (
+                          {isSuggestionBlock ? (
                             // Current block: hidden text followed immediately by suggestion (inline)
                             // Split suggestion by paragraphs/newlines for proper page flow
                             <>
@@ -2431,21 +3484,37 @@ const Content: React.FC = () => {
                                 // Split suggestion into paragraphs for page-aware rendering
                                 const suggestionParts = suggestion.text.split(/\n\n|\n/);
                                 if (suggestionParts.length <= 1) {
-                                  // Single paragraph - render inline
-                                  return <InlineSuggestion>{suggestion.text}</InlineSuggestion>;
+                                  // Single paragraph - render inline with Tab hint
+                                  return (
+                                    <>
+                                      <InlineSuggestion>{suggestion.text}</InlineSuggestion>
+                                      <TabHint>
+                                        <TabKey>⇥ Tab</TabKey>
+                                        to accept
+                                      </TabHint>
+                                    </>
+                                  );
                                 }
                                 // Multiple paragraphs - render each as block for page breaks
-                                return suggestionParts.map((part, idx) => (
-                                  <InlineSuggestion 
-                                    key={idx} 
-                                    style={{ 
-                                      display: idx === 0 ? 'inline' : 'block',
-                                      marginTop: idx > 0 ? '1em' : undefined
-                                    }}
-                                  >
-                                    {part}
-                                  </InlineSuggestion>
-                                ));
+                                return (
+                                  <>
+                                    {suggestionParts.map((part, idx) => (
+                                      <InlineSuggestion 
+                                        key={idx} 
+                                        style={{ 
+                                          display: idx === 0 ? 'inline' : 'block',
+                                          marginTop: idx > 0 ? '1em' : undefined
+                                        }}
+                                      >
+                                        {part}
+                                      </InlineSuggestion>
+                                    ))}
+                                    <TabHint style={{ display: 'inline-block', marginTop: '4px' }}>
+                                      <TabKey>⇥ Tab</TabKey>
+                                      to accept
+                                    </TabHint>
+                                  </>
+                                );
                               })()}
                             </>
                           ) : (
@@ -2491,13 +3560,48 @@ const toggleBlockData = (editorState: EditorState, key: BlockDataKey, value: str
   return EditorState.push(editorState, newContentState, 'change-block-data');
 };
 
+// Create decorator with link support
+const createDecorator = () => new CompositeDecorator([linkDecorator]);
+
 const EditorProvider: React.FC<{ 
   children: React.ReactNode;
   onAddToChat?: (text: string) => void;
 }> = ({ children, onAddToChat }) => {
-  const [editorState, setEditorState] = useState(() => EditorState.createEmpty());
+  const [editorState, setEditorState] = useState(() => 
+    EditorState.createEmpty(createDecorator())
+  );
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [autocompleteMode, setAutocompleteMode] = useState<AutocompleteMode>('sentence');
+  const [viewMode, setViewMode] = useState<'edit' | 'read' | 'focus'>('edit');
+  const [spellCheckEnabled, setSpellCheckEnabled] = useState(true);
+  const [versions, setVersions] = useState<Array<{ id: number; timestamp: Date; preview: string; state: EditorState }>>([]);
+  const versionIdRef = useRef(0);
+  const lastSaveRef = useRef<string>('');
+
+  // Save version when content changes significantly (debounced)
+  useEffect(() => {
+    const currentText = editorState.getCurrentContent().getPlainText();
+    // Only save if text has changed significantly (more than 50 characters difference)
+    if (Math.abs(currentText.length - lastSaveRef.current.length) > 50 || 
+        (currentText.length > 0 && lastSaveRef.current.length === 0)) {
+      lastSaveRef.current = currentText;
+      versionIdRef.current += 1;
+      const newVersion = {
+        id: versionIdRef.current,
+        timestamp: new Date(),
+        preview: currentText.slice(0, 80) + (currentText.length > 80 ? '...' : ''),
+        state: editorState
+      };
+      setVersions(prev => [newVersion, ...prev].slice(0, 20)); // Keep last 20 versions
+    }
+  }, [editorState]);
+
+  const restoreVersion = useCallback((id: number) => {
+    const version = versions.find(v => v.id === id);
+    if (version) {
+      setEditorState(version.state);
+    }
+  }, [versions]);
 
   const undo = useCallback(() => {
     const undoStack = editorState.getUndoStack();
@@ -2573,8 +3677,18 @@ const EditorProvider: React.FC<{
   }, []);
 
   const toggleColor = useCallback((color: string) => {
-    setEditorState(state => toggleBlockData(state, 'color', color));
-  }, []);
+    // Remove any existing color styles first
+    let newState = editorState;
+    const currentStyles = newState.getCurrentInlineStyle();
+    currentStyles.forEach(style => {
+      if (style && style.startsWith('COLOR-')) {
+        newState = RichUtils.toggleInlineStyle(newState, style.toString());
+      }
+    });
+    // Apply new color style
+    newState = RichUtils.toggleInlineStyle(newState, `COLOR-${color.replace('#', '')}`);
+    setEditorState(newState);
+  }, [editorState]);
 
   const setCustomFontSize = useCallback((size: number) => {
     setEditorState(state => toggleBlockData(state, 'fontSize', `${size}px`));
@@ -2610,6 +3724,14 @@ const EditorProvider: React.FC<{
     
     // Set the final editor state
     setEditorState(newEditorState);
+    
+    // Trigger pagination refresh after content is inserted
+    setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('editor-content-changed'));
+    }, 50);
+    setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('editor-content-changed'));
+    }, 200);
   }, [editorState]);
 
   const replaceText = useCallback((text: string) => {
@@ -2657,6 +3779,75 @@ const EditorProvider: React.FC<{
     
     // Set the final editor state
     setEditorState(newEditorState);
+    
+    // Trigger pagination refresh after content is replaced
+    setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('editor-content-changed'));
+    }, 50);
+    setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('editor-content-changed'));
+    }, 200);
+  }, [editorState]);
+
+  const insertLink = useCallback((url: string) => {
+    const selection = editorState.getSelection();
+    if (selection.isCollapsed()) {
+      // No text selected, insert the URL as text with link
+      const contentState = editorState.getCurrentContent();
+      const contentStateWithEntity = contentState.createEntity('LINK', 'MUTABLE', { url });
+      const entityKey = contentStateWithEntity.getLastCreatedEntityKey();
+      const newContentState = Modifier.insertText(
+        contentStateWithEntity,
+        selection,
+        url,
+        undefined,
+        entityKey
+      );
+      const newEditorState = EditorState.push(editorState, newContentState, 'insert-characters');
+      setEditorState(newEditorState);
+    } else {
+      // Text is selected, wrap it with link
+      const contentState = editorState.getCurrentContent();
+      const contentStateWithEntity = contentState.createEntity('LINK', 'MUTABLE', { url });
+      const entityKey = contentStateWithEntity.getLastCreatedEntityKey();
+      const newEditorState = RichUtils.toggleLink(
+        EditorState.push(editorState, contentStateWithEntity, 'apply-entity'),
+        selection,
+        entityKey
+      );
+      setEditorState(newEditorState);
+    }
+  }, [editorState]);
+
+  const insertImage = useCallback((url: string) => {
+    const contentState = editorState.getCurrentContent();
+    const contentStateWithEntity = contentState.createEntity('IMAGE', 'IMMUTABLE', { src: url });
+    const entityKey = contentStateWithEntity.getLastCreatedEntityKey();
+    const newEditorState = AtomicBlockUtils.insertAtomicBlock(
+      EditorState.push(editorState, contentStateWithEntity, 'apply-entity'),
+      entityKey,
+      ' '
+    );
+    setEditorState(newEditorState);
+  }, [editorState]);
+
+  const insertTable = useCallback((rows: number, cols: number) => {
+    // Create a simple markdown-style table
+    const headerRow = '| ' + Array(cols).fill('Header').map((h, i) => `${h} ${i + 1}`).join(' | ') + ' |';
+    const separatorRow = '| ' + Array(cols).fill('---').join(' | ') + ' |';
+    const dataRows = Array(rows - 1).fill(null).map((_, rowIdx) => 
+      '| ' + Array(cols).fill('Cell').map((c, colIdx) => `${c} ${rowIdx + 1}-${colIdx + 1}`).join(' | ') + ' |'
+    );
+    
+    const tableText = [headerRow, separatorRow, ...dataRows].join('\n');
+    
+    // Insert the table as text
+    let currentContent = editorState.getCurrentContent();
+    let selection = editorState.getSelection();
+    
+    currentContent = Modifier.insertText(currentContent, selection, tableText);
+    const newEditorState = EditorState.push(editorState, currentContent, 'insert-characters');
+    setEditorState(newEditorState);
   }, [editorState]);
 
   const handleAddToChat = useCallback((text: string) => {
@@ -2683,13 +3874,22 @@ const EditorProvider: React.FC<{
         setCustomFontSize,
         insertText,
         replaceText,
+        insertLink,
+        insertImage,
+        insertTable,
         undo,
         redo,
         addToChat: handleAddToChat,
         suggestion,
         setSuggestion,
         autocompleteMode,
-        setAutocompleteMode
+        setAutocompleteMode,
+        viewMode,
+        setViewMode,
+        versions,
+        restoreVersion,
+        spellCheckEnabled,
+        setSpellCheckEnabled
       }}
     >
       {children}

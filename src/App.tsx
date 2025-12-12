@@ -3,23 +3,33 @@ import styled from '@emotion/styled';
 import TextEditor, { EditorContext } from './components/TextEditor.tsx';
 import OpenAI from 'openai';
 import mammoth from 'mammoth';
+import * as pdfjsLib from 'pdfjs-dist';
+
+// Configure PDF.js - use unpkg CDN which has all versions
+pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
 const AppContainer = styled.div`
   display: flex;
   flex-direction: column;
   height: 100vh;
+  width: 100vw;
+  max-width: 100%;
+  overflow-x: hidden;
   background-color: #f8f9fa;
 `;
 
 const Header = styled.header`
   background-color: #ffffff;
-  padding: 0.5rem;
+  padding: 0.5rem 1rem;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
   display: flex;
   align-items: center;
   justify-content: space-between;
   position: relative;
   z-index: 2;
+  width: 100%;
+  box-sizing: border-box;
+  flex-shrink: 0;
 `;
 
 const HeaderTitle = styled.h1`
@@ -33,6 +43,7 @@ const HeaderTitle = styled.h1`
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   text-shadow: 0px 2px 4px rgba(33, 150, 243, 0.1);
+  flex-shrink: 0;
 `;
 
 const ResizeHandle = styled.div`
@@ -121,115 +132,80 @@ const EditorContainer = styled.main<EditorContainerProps>`
 
 const PAGE_HEIGHT = 1056; // Standard US Letter page height in pixels (11 inches at 96 DPI)
 const PAGE_PADDING = 40;
-const PAGE_GAP = 24; // Gap between pages
-const CONTENT_HEIGHT = PAGE_HEIGHT - (PAGE_PADDING * 2); // Usable content area per page
 
 const EditorWrapper = styled.div`
   width: 100%;
   max-width: 800px;
-  position: relative;
-`;
-
-const PagesContainer = styled.div`
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 100%;
-  position: relative;
-`;
-
-// Page background - visual page with shadow
-const PageBackground = styled.div<{ pageIndex: number }>`
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: ${props => props.pageIndex * (PAGE_HEIGHT + PAGE_GAP)}px;
-  width: 100%;
-  height: ${PAGE_HEIGHT}px;
+  min-height: ${PAGE_HEIGHT}px;
   background: white;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12), 0 0 1px rgba(0, 0, 0, 0.08);
-  border-radius: 2px;
-  pointer-events: none;
-  z-index: 0;
+  border-radius: 4px;
+  position: relative;
 `;
 
-// Page number displayed at bottom center of each page
-const PageNumber = styled.div`
+// Dotted line to indicate page break
+const PageBreakLine = styled.div<{ top: number }>`
   position: absolute;
-  left: 50%;
-  bottom: 8px;
-  transform: translateX(-50%);
-  font-size: 12px;
-  color: #999;
-  font-family: 'Space Grotesk', sans-serif;
+  left: 20px;
+  right: 20px;
+  top: ${props => props.top}px;
+  height: 0;
+  border-top: 2px dashed #ccc;
   pointer-events: none;
-  z-index: 3;
+  z-index: 2;
+  
+  &::after {
+    content: attr(data-page);
+    position: absolute;
+    right: 0;
+    top: 4px;
+    font-size: 11px;
+    color: #999;
+    font-family: 'Space Grotesk', sans-serif;
+  }
 `;
 
 // Content wrapper with padding
 const PageContentWrapper = styled.div`
   padding: ${PAGE_PADDING}px;
-  min-height: ${CONTENT_HEIGHT}px;
+  min-height: ${PAGE_HEIGHT - (PAGE_PADDING * 2)}px;
   position: relative;
-  
-  /* Ensure blocks don't break in the middle */
-  & .public-DraftStyleDefault-block {
-    break-inside: avoid;
-  }
 `;
 
-// Content layer that flows over the page backgrounds
-const EditorContentLayer = styled.div`
-  position: relative;
-  z-index: 1;
-  width: 100%;
-`;
-
-// Multi-page editor wrapper - pages are backgrounds, content flows over them
+// Multi-page editor wrapper - simple dotted lines at page breaks
 const MultiPageEditor: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const contentRef = useRef<HTMLDivElement>(null);
   const [pageCount, setPageCount] = useState(1);
   
-  // Calculate pages needed based on content height
+  // Simple calculation - just count pages based on content height
   const calculatePageBreaks = useCallback(() => {
     if (!contentRef.current) return;
     
-    // Measure content height (including padding)
     const contentHeight = contentRef.current.scrollHeight;
-    
-    // Each page holds PAGE_HEIGHT worth of content
     const pagesNeeded = Math.max(1, Math.ceil(contentHeight / PAGE_HEIGHT));
-    
     setPageCount(pagesNeeded);
   }, []);
   
   // Set up observers and recalculate on changes
   useEffect(() => {
     let timeoutId: NodeJS.Timeout;
-    let quickCheckCount = 10;
     
     const debouncedCalculate = () => {
       clearTimeout(timeoutId);
-      timeoutId = setTimeout(calculatePageBreaks, 20);
+      timeoutId = setTimeout(calculatePageBreaks, 50);
     };
     
-    const immediateCalculate = () => {
-      calculatePageBreaks();
-      quickCheckCount = 10;
-    };
-    
-    immediateCalculate();
-    setTimeout(immediateCalculate, 50);
-    setTimeout(immediateCalculate, 100);
-    setTimeout(immediateCalculate, 200);
+    calculatePageBreaks();
+    setTimeout(calculatePageBreaks, 100);
+    setTimeout(calculatePageBreaks, 200);
     
     const observer = new MutationObserver((mutations) => {
-      const isStyleChange = mutations.every(m => 
-        m.type === 'attributes' && m.attributeName === 'style'
+      // Ignore style-only changes to prevent loops
+      const hasContentChange = mutations.some(m => 
+        m.type !== 'attributes' || m.attributeName !== 'style'
       );
-      if (!isStyleChange) {
-        immediateCalculate();
-        setTimeout(immediateCalculate, 50);
+      if (hasContentChange) {
+        debouncedCalculate();
       }
     });
     
@@ -242,62 +218,38 @@ const MultiPageEditor: React.FC<{ children: React.ReactNode }> = ({ children }) 
       });
     }
     
-    const editorRoot = document.querySelector('.DraftEditor-root');
-    if (editorRoot) {
-      observer.observe(editorRoot, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true
-      });
-    }
-    
     window.addEventListener('resize', debouncedCalculate);
     
-    const interval = setInterval(() => {
-      if (quickCheckCount > 0) {
-        calculatePageBreaks();
-        quickCheckCount--;
-      }
-    }, 100);
+    // Listen for content change events from editor (for text insertion)
+    const handleContentChange = () => {
+      calculatePageBreaks();
+      setTimeout(calculatePageBreaks, 100);
+      setTimeout(calculatePageBreaks, 300);
+    };
+    window.addEventListener('editor-content-changed', handleContentChange);
     
     return () => {
       clearTimeout(timeoutId);
       observer.disconnect();
       window.removeEventListener('resize', debouncedCalculate);
-      clearInterval(interval);
+      window.removeEventListener('editor-content-changed', handleContentChange);
     };
   }, [calculatePageBreaks]);
 
-  const totalHeight = pageCount * PAGE_HEIGHT + (pageCount - 1) * PAGE_GAP;
-
   return (
-    <EditorWrapper>
-      <PagesContainer style={{ minHeight: totalHeight }}>
-        {/* Page backgrounds */}
-        {Array.from({ length: pageCount }, (_, i) => (
-          <PageBackground key={`page-bg-${i}`} pageIndex={i} />
-        ))}
-        
-        {/* Page numbers */}
-        {Array.from({ length: pageCount }, (_, i) => (
-          <PageNumber key={`page-num-${i}`} style={{ 
-            position: 'absolute',
-            top: i * (PAGE_HEIGHT + PAGE_GAP) + PAGE_HEIGHT - 28,
-            left: '50%',
-            transform: 'translateX(-50%)'
-          }}>
-            {i + 1}
-          </PageNumber>
-        ))}
-        
-        {/* Single editor content layer */}
-        <EditorContentLayer>
-          <PageContentWrapper ref={contentRef}>
-            {children}
-          </PageContentWrapper>
-        </EditorContentLayer>
-      </PagesContainer>
+    <EditorWrapper style={{ minHeight: pageCount * PAGE_HEIGHT }}>
+      {/* Dotted lines at fixed page breaks */}
+      {Array.from({ length: pageCount - 1 }, (_, i) => (
+        <PageBreakLine 
+          key={`break-${i}`} 
+          top={(i + 1) * PAGE_HEIGHT}
+          data-page={`Page ${i + 2}`}
+        />
+      ))}
+      
+      <PageContentWrapper ref={contentRef}>
+        {children}
+      </PageContentWrapper>
     </EditorWrapper>
   );
 };
@@ -497,35 +449,38 @@ const MessageActions = styled.div`
   &:hover {
     opacity: 1;
   }
+  
+  & > button {
+    flex: 1;
+  }
 `;
 
 const ActionButton = styled.button`
-  background: none;
-  border: none;
+  background: #FAFAFA;
+  border: 1px solid #E0E0E0;
+  border-radius: 6px;
   color: #2196F3;
   font-size: 12px;
-  padding: 2px 4px;
+  padding: 6px 12px;
   cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  transition: color 0.2s ease;
+  transition: all 0.2s ease;
   font-weight: 500;
-
+  text-align: center;
+  line-height: 1.4;
+  
+  /* Force centered text for wrapped lines */
+  display: table;
+  width: 100%;
+  
   &:hover {
     color: #1565C0;
+    background: #F5F5F5;
+    border-color: #BDBDBD;
   }
 
   &:focus {
     outline: none;
-  }
-
-  &:not(:last-child)::after {
-    content: "•";
-    margin-left: 0.5rem;
-    margin-right: 0.5rem;
-    color: #E5E5E5;
-    font-weight: normal;
+    border-color: #2196F3;
   }
 `;
 
@@ -624,6 +579,60 @@ const ChatInput = styled.textarea`
   &::placeholder {
     color: #757575;
   }
+`;
+
+const MentionPopup = styled.div<{ position?: 'above' | 'below' }>`
+  position: absolute;
+  ${props => props.position === 'below' ? `
+    top: 100%;
+    margin-top: 4px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  ` : `
+    bottom: 100%;
+    margin-bottom: 4px;
+    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.1);
+  `}
+  left: 0;
+  right: 0;
+  background: white;
+  border: 1px solid #E5E5E5;
+  border-radius: 8px;
+  max-height: 200px;
+  overflow-y: auto;
+  z-index: 1000;
+`;
+
+const MentionItem = styled.div<{ isSelected?: boolean }>`
+  padding: 8px 12px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: ${props => props.isSelected ? '#e3f2fd' : 'transparent'};
+  
+  &:hover {
+    background: #f5f5f5;
+  }
+  
+  &:first-of-type {
+    border-radius: 8px 8px 0 0;
+  }
+  
+  &:last-of-type {
+    border-radius: 0 0 8px 8px;
+  }
+`;
+
+const MentionFileName = styled.span`
+  font-size: 13px;
+  color: #2C2C2C;
+`;
+
+const MentionHint = styled.div`
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #757575;
+  border-bottom: 1px solid #E5E5E5;
 `;
 
 const DocumentHeader = styled.div`
@@ -763,7 +772,7 @@ const SourcesToggleTab = styled.button<{ isOpen: boolean; width: number }>`
   border-radius: ${props => props.isOpen ? '0' : '0 0 12px 0'};
   padding: ${props => props.isOpen ? '0' : '6px 24px'};
   width: ${props => props.isOpen ? `${props.width}px` : `${BUTTON_BASE_WIDTH}px`};
-  height: ${props => props.isOpen ? '6px' : '32px'};
+  height: ${props => props.isOpen ? '8px' : '32px'};
   font-family: 'Space Grotesk', sans-serif;
   font-weight: 600;
   font-size: 13px;
@@ -791,7 +800,7 @@ const AIToggleTab = styled.button<{ isOpen: boolean; width: number }>`
   border-radius: ${props => props.isOpen ? '0' : '0 0 0 12px'};
   padding: ${props => props.isOpen ? '0' : '6px 24px'};
   width: ${props => props.isOpen ? `${props.width}px` : `${BUTTON_BASE_WIDTH}px`};
-  height: ${props => props.isOpen ? '6px' : '32px'};
+  height: ${props => props.isOpen ? '8px' : '32px'};
   font-family: 'Space Grotesk', sans-serif;
   font-weight: 600;
   font-size: 13px;
@@ -882,6 +891,7 @@ interface ChatInterfaceProps {
   onFilesCleared?: () => void;
   onFileAttached?: (fileName: string) => void;
   onFileRemoved?: (fileName: string) => void;
+  uploadedDocuments?: Document[];
 }
 
 // Available AI models
@@ -936,7 +946,7 @@ const ChatInterface = forwardRef<
     removeFileByName: (fileName: string) => void;
   },
   ChatInterfaceProps
->(({ messages, setMessages, initialInputValue = '', autoFocus = false, onFilesCleared, onFileAttached, onFileRemoved }, ref) => {
+>(({ messages, setMessages, initialInputValue = '', autoFocus = false, onFilesCleared, onFileAttached, onFileRemoved, uploadedDocuments = [] }, ref) => {
   const [inputValue, setInputValue] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -958,6 +968,13 @@ const ChatInterface = forwardRef<
   const [selectedText, setSelectedText] = useState('');
   const [activeMessageId, setActiveMessageId] = useState<number | null>(null);
   const [tokenUsageHistory, setTokenUsageHistory] = useState<TokenUsage[]>([]);
+  
+  // @ mention state
+  const [showMentionPopup, setShowMentionPopup] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [mentionStartIndex, setMentionStartIndex] = useState(-1);
+  const [selectedMentionIndex, setSelectedMentionIndex] = useState(0);
+  const [showHighlightHint, setShowHighlightHint] = useState<number | null>(null);
 
   const addFilesToMessage = useCallback((files: Array<{ name: string; content: string; type: string }>) => {
     setAttachedFiles(prev => [...prev, ...files]);
@@ -1230,6 +1247,9 @@ const ChatInterface = forwardRef<
   };
 
   const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Don't send message when mention popup is open
+    if (showMentionPopup) return;
+    
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
@@ -1343,6 +1363,34 @@ const ChatInterface = forwardRef<
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Handle mention popup navigation
+    if (showMentionPopup && filteredMentionDocs.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedMentionIndex(prev => 
+          prev < filteredMentionDocs.length - 1 ? prev + 1 : 0
+        );
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedMentionIndex(prev => 
+          prev > 0 ? prev - 1 : filteredMentionDocs.length - 1
+        );
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        handleSelectMention(filteredMentionDocs[selectedMentionIndex]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowMentionPopup(false);
+        return;
+      }
+    }
+    
     if (e.metaKey) { // Command key on Mac
       if (e.key === 'z') {
         e.preventDefault();
@@ -1360,6 +1408,60 @@ const ChatInterface = forwardRef<
     setInputHistory(prev => [...prev.slice(0, currentHistoryIndex + 1), inputValue]);
     setCurrentHistoryIndex(prev => prev + 1);
     setInputValue(newValue);
+    
+    // Check for @ mention trigger
+    const cursorPos = e.target.selectionStart;
+    const textBeforeCursor = newValue.slice(0, cursorPos);
+    const lastAtIndex = textBeforeCursor.lastIndexOf('@');
+    
+    if (lastAtIndex !== -1) {
+      const textAfterAt = textBeforeCursor.slice(lastAtIndex + 1);
+      // Only show popup if @ is at start or after a space, and no space after @
+      const charBeforeAt = lastAtIndex > 0 ? newValue[lastAtIndex - 1] : ' ';
+      if ((charBeforeAt === ' ' || charBeforeAt === '\n' || lastAtIndex === 0) && !textAfterAt.includes(' ')) {
+        setShowMentionPopup(true);
+        setMentionQuery(textAfterAt.toLowerCase());
+        setMentionStartIndex(lastAtIndex);
+        setSelectedMentionIndex(0);
+        return;
+      }
+    }
+    
+    setShowMentionPopup(false);
+    setMentionQuery('');
+    setMentionStartIndex(-1);
+  };
+  
+  // Filter uploaded documents based on mention query
+  const filteredMentionDocs = uploadedDocuments.filter(doc => 
+    doc.name.toLowerCase().includes(mentionQuery)
+  );
+  
+  // Handle selecting a mention - adds document to attached files
+  const handleSelectMention = (doc: Document) => {
+    const beforeMention = inputValue.slice(0, mentionStartIndex);
+    const afterCursor = inputValue.slice(mentionStartIndex + 1 + mentionQuery.length);
+    const newValue = `${beforeMention}@${doc.name} ${afterCursor}`;
+    setInputValue(newValue);
+    setShowMentionPopup(false);
+    setMentionQuery('');
+    setMentionStartIndex(-1);
+    
+    // Add the document to attached files if not already attached
+    if (!attachedFiles.some(f => f.name === doc.name)) {
+      const newFile = {
+        name: doc.name,
+        content: doc.content || '',
+        type: doc.type || 'text/plain'
+      };
+      setAttachedFiles(prev => [...prev, newFile]);
+      onFileAttached?.(doc.name);
+    }
+    
+    // Focus back on input
+    if (chatInputRef.current) {
+      chatInputRef.current.focus();
+    }
   };
 
   const handleTextSelection = (messageId: number) => {
@@ -1381,13 +1483,19 @@ const ChatInterface = forwardRef<
     setActiveMessageId(messageId);
   };
 
-  const handleApplySelection = () => {
+  const handleApplySelection = (messageId: number) => {
     if (selectedText && editorContext) {
       editorContext.insertText(selectedText);
       // Clear selection after applying
       window.getSelection()?.removeAllRanges();
       setSelectedText('');
       setActiveMessageId(null);
+      setShowHighlightHint(null);
+    } else {
+      // Show hint message if no text is selected
+      setShowHighlightHint(messageId);
+      // Auto-hide after 3 seconds
+      setTimeout(() => setShowHighlightHint(null), 3000);
     }
   };
 
@@ -1427,20 +1535,39 @@ const ChatInterface = forwardRef<
               {message.text}
             </Message>
             {!message.isUser && (
-              <MessageActions>
-                <ActionButton onClick={() => handleApply(message.text, 'insert')}>
-                  Insert at cursor
-                </ActionButton>
-                <ActionButton 
-                  onClick={handleApplySelection}
-                  style={{ 
-                    color: activeMessageId === message.id && selectedText ? '#1565C0' : '#2196F3',
-                    fontWeight: activeMessageId === message.id && selectedText ? '600' : '500'
-                  }}
-                >
-                  {activeMessageId === message.id && selectedText ? 'Apply Selection' : 'Highlight to select'}
-                </ActionButton>
-              </MessageActions>
+              <>
+                <MessageActions>
+                  <ActionButton onClick={() => handleApply(message.text, 'insert')}>
+                    Insert full text
+                  </ActionButton>
+                  <ActionButton 
+                    onClick={() => handleApplySelection(message.id)}
+                    style={{ 
+                      color: activeMessageId === message.id && selectedText ? '#1565C0' : '#2196F3',
+                      fontWeight: activeMessageId === message.id && selectedText ? '600' : '500'
+                    }}
+                  >
+                    {activeMessageId === message.id && selectedText ? 'Insert Selection' : 'Highlight text to insert'}
+                  </ActionButton>
+                </MessageActions>
+                {showHighlightHint === message.id && (
+                  <div style={{
+                    padding: '8px 12px',
+                    marginTop: '4px',
+                    backgroundColor: '#E3F2FD',
+                    border: '1px solid #90CAF9',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    color: '#1565C0',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}>
+                    <span>💡</span>
+                    <span>Tip: Drag your cursor over the text above to highlight the part you want to insert</span>
+                  </div>
+                )}
+              </>
             )}
           </MessageContainer>
         ))}
@@ -1513,16 +1640,44 @@ const ChatInterface = forwardRef<
                 ))}
               </AttachedFilesList>
             )}
-            <ChatInput
-              ref={chatInputRef}
-              className="ChatInput"
-              value={inputValue}
-              onChange={handleInputChange}
-              onKeyDown={handleKeyDown}
-              onKeyPress={handleKeyPress}
-              placeholder="Ask anything (⌘L), @ to mention documents, ⇅ to select"
-              disabled={isTyping}
-            />
+            <div style={{ position: 'relative' }}>
+              {showMentionPopup && (
+                <MentionPopup position={messages.length === 0 ? 'below' : 'above'}>
+                  {filteredMentionDocs.length > 0 ? (
+                    <>
+                      <MentionHint>📁 Uploaded documents (↑↓ navigate, Enter to add to chat)</MentionHint>
+                      {filteredMentionDocs.map((doc, index) => (
+                        <MentionItem
+                          key={doc.id}
+                          isSelected={index === selectedMentionIndex}
+                          onClick={() => handleSelectMention(doc)}
+                        >
+                          <span>{attachedFiles.some(f => f.name === doc.name) ? '✓' : '📄'}</span>
+                          <MentionFileName>{doc.name}</MentionFileName>
+                          {attachedFiles.some(f => f.name === doc.name) && (
+                            <span style={{ fontSize: '11px', color: '#4CAF50', marginLeft: 'auto' }}>in chat</span>
+                          )}
+                        </MentionItem>
+                      ))}
+                    </>
+                  ) : uploadedDocuments.length === 0 ? (
+                    <MentionHint>No documents uploaded yet. Upload files in the Sources panel!</MentionHint>
+                  ) : (
+                    <MentionHint>No matching documents for "{mentionQuery}"</MentionHint>
+                  )}
+                </MentionPopup>
+              )}
+              <ChatInput
+                ref={chatInputRef}
+                className="ChatInput"
+                value={inputValue}
+                onChange={handleInputChange}
+                onKeyDown={handleKeyDown}
+                onKeyPress={handleKeyPress}
+                placeholder="Draft anything, ask anything, @ to mention documents"
+                disabled={isTyping}
+              />
+            </div>
             <ChatInputFooter>
               <div style={{ display: 'flex', alignItems: 'center' }}>
                 <ModelLabel>Model:</ModelLabel>
@@ -1551,7 +1706,9 @@ const ChatInterface = forwardRef<
 const DirectoryTree = styled.div`
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 0.5rem;
+  padding-right: 0.75rem;
   font-size: 13px;
   color: #2C2C2C;
 
@@ -1571,21 +1728,46 @@ const DirectoryTree = styled.div`
 `;
 
 const DirectoryItem = styled.div<{ depth: number; isFolder?: boolean }>`
-  padding: 4px 8px 4px ${props => props.depth * 16 + 8}px;
+  padding: 4px 8px 4px ${props => props.depth * 12 + 8}px;
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   border-radius: 4px;
   user-select: none;
+  position: relative;
+  min-height: 24px;
 
   &:hover {
     background-color: rgba(33, 150, 243, 0.05);
   }
 
+  &:hover .import-btn {
+    opacity: 1;
+  }
+
   ${props => props.isFolder && `
     font-weight: 500;
   `}
+`;
+
+const ImportFileButton = styled.button`
+  opacity: 0;
+  background: #4CAF50;
+  color: white;
+  border: none;
+  border-radius: 3px;
+  padding: 2px 5px;
+  font-size: 9px;
+  cursor: pointer;
+  margin-left: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: opacity 0.15s;
+  
+  &:hover {
+    background: #45a049;
+  }
 `;
 
 const FolderIcon = styled.span`
@@ -1644,6 +1826,24 @@ const AddToChatButton = styled.button`
   }
 `;
 
+const OpenInEditorButton = styled.button`
+  background: #FF9800;
+  border: none;
+  color: white;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  white-space: nowrap;
+  margin-right: 4px;
+
+  &:hover {
+    background: #F57C00;
+  }
+`;
+
 const AttachedBadge = styled.button`
   background: #4CAF50;
   border: none;
@@ -1671,7 +1871,8 @@ const FileItemWrapper = styled.div<{ isDragging?: boolean }>`
     cursor: grabbing;
   }
   
-  &:hover .add-to-chat-btn {
+  &:hover .add-to-chat-btn,
+  &:hover .open-in-editor-btn {
     opacity: 1;
   }
 `;
@@ -1680,12 +1881,17 @@ const DocumentUploader: React.FC<{
   onAddToChat?: (files: Array<{ name: string; content: string; type: string }>) => void;
   onRemoveFromChat?: (fileName: string) => void;
   attachedFileNames?: string[];
-}> = ({ onAddToChat, onRemoveFromChat, attachedFileNames = [] }) => {
-  const [documents, setDocuments] = useState<Document[]>([]);
+  documents: Document[];
+  setDocuments: React.Dispatch<React.SetStateAction<Document[]>>;
+}> = ({ onAddToChat, onRemoveFromChat, attachedFileNames = [], documents, setDocuments }) => {
+  const editorContext = useContext(EditorContext);
+  const [currentFileName, setCurrentFileName] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [draggingDocId, setDraggingDocId] = useState<string | null>(null);
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
+  const [folderFiles, setFolderFiles] = useState<Map<string, File>>(new Map());
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileDragStart = (e: React.DragEvent, doc: Document) => {
@@ -1713,6 +1919,7 @@ const DocumentUploader: React.FC<{
         const files = Array.from((e.target as HTMLInputElement).files || []);
         const dirStructure: DirectoryEntry[] = [];
         const pathMap = new Map<string, DirectoryEntry>();
+        const fileMap = new Map<string, File>();
 
         files.forEach(file => {
           const parts = file.webkitRelativePath.split('/');
@@ -1731,6 +1938,11 @@ const DocumentUploader: React.FC<{
               
               pathMap.set(currentPath, entry);
               
+              // Store the actual File object for files
+              if (isLast) {
+                fileMap.set('/' + currentPath, file);
+              }
+              
               if (index === 0) {
                 dirStructure.push(entry);
               } else {
@@ -1743,6 +1955,9 @@ const DocumentUploader: React.FC<{
             }
           });
         });
+        
+        // Store the file map
+        setFolderFiles(fileMap);
 
         setDirectory(dirStructure);
       };
@@ -1765,27 +1980,122 @@ const DocumentUploader: React.FC<{
     });
   };
 
+  // Handle opening a file from the directory tree
+  const handleOpenFile = async (filePath: string) => {
+    const file = folderFiles.get(filePath);
+    if (!file) {
+      console.error('File not found:', filePath);
+      return;
+    }
+    
+    setSelectedFilePath(filePath);
+    
+    try {
+      let content: string;
+      
+      // Read file based on type
+      if (file.name.endsWith('.docx')) {
+        const arrayBuffer = await file.arrayBuffer();
+        const result = await mammoth.extractRawText({ arrayBuffer });
+        content = result.value;
+      } else if (file.type.startsWith('text/') || 
+                 file.name.match(/\.(txt|md|json|js|jsx|ts|tsx|css|html|xml|csv|py|java|c|cpp|h|hpp|rs|go|rb|php|sh|yaml|yml|toml|ini|cfg|conf|log|sql)$/i)) {
+        content = await file.text();
+      } else if (file.name.endsWith('.pdf')) {
+        // For PDFs, just add as document (can't easily read inline)
+        content = `[PDF file - click "Edit" in uploaded files to extract text]`;
+      } else {
+        // Binary files - show placeholder
+        content = `[Binary file: ${file.name} - ${(file.size / 1024).toFixed(1)} KB]`;
+      }
+      
+      // Open in editor
+      if (editorContext?.replaceText) {
+        editorContext.replaceText(content);
+      }
+    } catch (error) {
+      console.error('Error reading file:', error);
+    }
+  };
+
+  // Import a file from the directory into the documents list
+  const handleImportFile = async (filePath: string, e: React.MouseEvent) => {
+    e.stopPropagation(); // Don't trigger the open file action
+    
+    const file = folderFiles.get(filePath);
+    if (!file) {
+      console.error('File not found:', filePath);
+      return;
+    }
+    
+    // Check if already imported
+    if (documents.some(doc => doc.name === file.name)) {
+      alert(`"${file.name}" is already in your uploaded files.`);
+      return;
+    }
+    
+    // Use the existing handleFiles logic by creating a FileList-like object
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(file);
+    await handleFiles(dataTransfer.files);
+  };
+
   const renderDirectoryItem = (item: DirectoryEntry, depth: number = 0, path: string = '') => {
     const currentPath = `${path}/${item.name}`;
     const isExpanded = expandedFolders.has(currentPath);
+    const isSelected = selectedFilePath === currentPath;
+    const isImported = documents.some(doc => doc.name === item.name);
 
     return (
       <React.Fragment key={currentPath}>
         <DirectoryItem 
           depth={depth}
           isFolder={item.type === 'folder'}
-          onClick={() => item.type === 'folder' && toggleFolder(currentPath)}
+          onClick={() => {
+            if (item.type === 'folder') {
+              toggleFolder(currentPath);
+            } else {
+              handleOpenFile(currentPath);
+            }
+          }}
+          style={{
+            backgroundColor: isSelected ? '#e3f2fd' : undefined,
+            cursor: 'pointer'
+          }}
+          title={item.type === 'file' ? 'Click to open in editor' : 'Click to expand/collapse'}
         >
           <FolderIcon>
             {item.type === 'folder' 
               ? (isExpanded ? '📂' : '📁')
-              : item.name.endsWith('.tsx') 
-                ? '📄'
-                : item.name.endsWith('.html')
-                  ? '🌐'
-                  : '📄'}
+              : item.name.endsWith('.tsx') || item.name.endsWith('.ts')
+                ? '📘'
+                : item.name.endsWith('.jsx') || item.name.endsWith('.js')
+                  ? '📒'
+                  : item.name.endsWith('.html')
+                    ? '🌐'
+                    : item.name.endsWith('.css')
+                      ? '🎨'
+                      : item.name.endsWith('.json')
+                        ? '📋'
+                        : item.name.endsWith('.md')
+                          ? '📝'
+                          : item.name.endsWith('.pdf')
+                            ? '📕'
+                            : '📄'}
           </FolderIcon>
-          {item.name}
+          <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{item.name}</span>
+          {item.type === 'file' && !isImported && (
+            <ImportFileButton 
+              className="import-btn"
+              onClick={(e) => handleImportFile(currentPath, e)}
+              title="Import to uploaded files"
+            >
+              + Import
+            </ImportFileButton>
+          )}
+          {item.type === 'file' && isImported && (
+            <span style={{ fontSize: '10px', color: '#4CAF50', marginLeft: 'auto' }}>✓</span>
+          )}
         </DirectoryItem>
         {item.type === 'folder' && isExpanded && item.children?.map(child =>
           renderDirectoryItem(child, depth + 1, currentPath)
@@ -1826,9 +2136,132 @@ const DocumentUploader: React.FC<{
             reader.readAsText(file);
           });
         }
-        // Handle PDF - just note that we can't read it properly yet
-        else if (file.name.endsWith('.pdf')) {
-          content = `[PDF file: ${file.name} - PDF text extraction not yet supported. Consider converting to .docx or .txt]`;
+        // Handle PDF files with PDF.js
+        else if (file.name.endsWith('.pdf') || file.type === 'application/pdf') {
+          try {
+            const arrayBuffer = await file.arrayBuffer();
+            const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+            const textParts: string[] = [];
+            
+            // Extract text from each page, preserving structure
+            for (let i = 1; i <= pdf.numPages; i++) {
+              const page = await pdf.getPage(i);
+              const textContent = await page.getTextContent();
+              
+              // Sort items by Y position (top to bottom), then X position (left to right)
+              const items = textContent.items as any[];
+              items.sort((a, b) => {
+                const yDiff = b.transform[5] - a.transform[5]; // Y is inverted in PDF
+                if (Math.abs(yDiff) > 3) return yDiff; // Different lines
+                return a.transform[4] - b.transform[4]; // Same line, sort by X
+              });
+              
+              // First pass: determine the most common (body) font size
+              const fontSizes: number[] = [];
+              for (const item of items) {
+                const height = item.height || Math.abs(item.transform[0]) || 12;
+                if (height > 0 && item.str.trim()) {
+                  fontSizes.push(height);
+                }
+              }
+              // Sort and find the most common font size (mode)
+              const sizeFrequency: Record<number, number> = {};
+              for (const size of fontSizes) {
+                const rounded = Math.round(size);
+                sizeFrequency[rounded] = (sizeFrequency[rounded] || 0) + 1;
+              }
+              let bodyFontSize = 12;
+              let maxFreq = 0;
+              for (const [size, freq] of Object.entries(sizeFrequency)) {
+                if (freq > maxFreq) {
+                  maxFreq = freq;
+                  bodyFontSize = parseInt(size);
+                }
+              }
+              
+              // Group items into blocks based on Y position and font size
+              const blocks: Array<{ text: string; isHeader: boolean; fontSize: number }> = [];
+              let currentBlock = '';
+              let currentIsHeader = false;
+              let currentFontSize = bodyFontSize;
+              let lastY = null as number | null;
+              let lastEndX = 0;
+              let lastLineHeight = bodyFontSize;
+              
+              for (const item of items) {
+                const y = item.transform[5];
+                const x = item.transform[4];
+                const text = item.str;
+                const height = item.height || Math.abs(item.transform[0]) || 12;
+                const isHeader = height > bodyFontSize * 1.15; // 15% larger = header
+                
+                if (lastY !== null) {
+                  const yGap = Math.abs(y - lastY);
+                  const fontSizeChanged = Math.abs(height - currentFontSize) > 2;
+                  
+                  // New block if: large gap, or font size changed significantly
+                  if (yGap > lastLineHeight * 1.5 || fontSizeChanged) {
+                    if (currentBlock.trim()) {
+                      blocks.push({ 
+                        text: currentBlock.trim(), 
+                        isHeader: currentIsHeader,
+                        fontSize: currentFontSize 
+                      });
+                    }
+                    currentBlock = text;
+                    currentIsHeader = isHeader;
+                    currentFontSize = height;
+                  }
+                  // Continue current block
+                  else if (yGap > 3) {
+                    // New line - add space unless hyphenated
+                    if (currentBlock && !currentBlock.endsWith(' ') && !currentBlock.endsWith('-')) {
+                      currentBlock += ' ';
+                    }
+                    if (currentBlock.endsWith('- ')) {
+                      currentBlock = currentBlock.slice(0, -2);
+                    }
+                    currentBlock += text;
+                  }
+                  // Same line
+                  else {
+                    if (currentBlock && x > lastEndX + 3) {
+                      currentBlock += ' ';
+                    }
+                    currentBlock += text;
+                  }
+                } else {
+                  currentBlock = text;
+                  currentIsHeader = isHeader;
+                  currentFontSize = height;
+                }
+                
+                lastY = y;
+                lastEndX = x + (item.width || 0);
+                lastLineHeight = height || lastLineHeight;
+              }
+              
+              // Don't forget the last block
+              if (currentBlock.trim()) {
+                blocks.push({ 
+                  text: currentBlock.trim(), 
+                  isHeader: currentIsHeader,
+                  fontSize: currentFontSize 
+                });
+              }
+              
+              // Format output: just use the text, headers are naturally separated by blank lines
+              const formattedBlocks = blocks.map(block => block.text);
+              
+              textParts.push(formattedBlocks.join('\n\n'));
+            }
+            
+            content = textParts.join('\n\n');
+            console.log(`Extracted ${content.length} characters from ${file.name} (${pdf.numPages} pages)`);
+          } catch (pdfError) {
+            console.error('PDF extraction error:', pdfError);
+            content = `[PDF file: ${file.name} - Failed to extract text. The PDF may be image-based or corrupted.]`;
+          }
         }
         // Other files - read as base64 but warn about size
         else {
@@ -1863,6 +2296,13 @@ const DocumentUploader: React.FC<{
         content: doc.content,
         type: doc.type || 'text/plain'
       }]);
+    }
+  };
+
+  const handleOpenInEditor = (doc: Document) => {
+    if (doc.content && editorContext?.replaceText) {
+      editorContext.replaceText(doc.content);
+      setCurrentFileName(doc.name);
     }
   };
 
@@ -1977,6 +2417,18 @@ const DocumentUploader: React.FC<{
                               : '📄'}
                     </FileIcon>
                     <FileName style={{ flex: 1 }}>{doc.name}</FileName>
+                    {doc.content && editorContext && (
+                      <OpenInEditorButton 
+                        className="open-in-editor-btn"
+                        onClick={(e) => { 
+                          e.stopPropagation(); 
+                          handleOpenInEditor(doc); 
+                        }}
+                        title="Open file content in editor"
+                      >
+                        ✎ Edit
+                      </OpenInEditorButton>
+                    )}
                     {isAttached ? (
                       <AttachedBadge 
                         onClick={(e) => { 
@@ -2023,6 +2475,7 @@ const App: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInputValue, setChatInputValue] = useState('');
   const [attachedFileNames, setAttachedFileNames] = useState<string[]>([]);
+  const [uploadedDocuments, setUploadedDocuments] = useState<Document[]>([]);
   const chatInterfaceRef = useRef<{ 
     addFilesToMessage: (files: Array<{ name: string; content: string; type: string }>) => void;
     removeFileByName: (fileName: string) => void;
@@ -2152,7 +2605,9 @@ const App: React.FC = () => {
             <DocumentUploader 
               onAddToChat={handleAddFilesToChat} 
               onRemoveFromChat={handleRemoveFileFromChat}
-              attachedFileNames={attachedFileNames} 
+              attachedFileNames={attachedFileNames}
+              documents={uploadedDocuments}
+              setDocuments={setUploadedDocuments}
             />
             {isSourcesOpen && (
               <ResizeHandle
@@ -2181,6 +2636,7 @@ const App: React.FC = () => {
               autoFocus={isPanelOpen}
               onFileAttached={(fileName) => setAttachedFileNames(prev => [...prev, fileName])}
               onFileRemoved={(fileName) => setAttachedFileNames(prev => prev.filter(n => n !== fileName))}
+              uploadedDocuments={uploadedDocuments}
             />
             {isPanelOpen && (
               <ResizeHandle
