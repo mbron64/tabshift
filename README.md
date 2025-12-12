@@ -6,7 +6,7 @@
 
 <img src="https://img.shields.io/badge/React-18.2-61DAFB?style=for-the-badge&logo=react&logoColor=white" alt="React" />
 <img src="https://img.shields.io/badge/TypeScript-5.3-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
-<img src="https://img.shields.io/badge/OpenAI-GPT--4-412991?style=for-the-badge&logo=openai&logoColor=white" alt="OpenAI" />
+<img src="https://img.shields.io/badge/OpenAI-GPT--4%20%2F%20GPT--5-412991?style=for-the-badge&logo=openai&logoColor=white" alt="OpenAI" />
 <img src="https://img.shields.io/badge/Draft.js-0.11-1DA1F2?style=for-the-badge" alt="Draft.js" />
 
 ---
@@ -145,7 +145,7 @@ The app will open at [http://localhost:3000](http://localhost:3000)
 - **Frontend**: React 18, TypeScript
 - **Editor**: Draft.js with custom decorators
 - **Styling**: Emotion (styled-components)
-- **AI**: OpenAI GPT-4 API
+- **AI**: OpenAI GPT-4 / GPT-5 API
 - **PDF**: jsPDF (export), pdf.js (import)
 - **Word**: docx.js (export), mammoth (import)
 
