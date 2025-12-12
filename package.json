@@ -13,6 +13,7 @@
     "@types/react-dom": "^18.2.18",
     "draft-js": "^0.11.7",
     "lodash": "^4.17.21",
+    "mammoth": "^1.11.0",
     "openai": "^4.83.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",

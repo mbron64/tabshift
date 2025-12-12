@@ -489,8 +489,24 @@ const CustomColorSection = styled.div`
   border-top: 1px solid #e0e0e0;
 `;
 
-const FloatingButton = styled.button`
+const FloatingButtonContainer = styled.div`
   position: absolute;
+  display: flex;
+  gap: 6px;
+  z-index: 1000;
+  opacity: 0;
+  transform: translateY(4px) translateX(-50%);
+  transition: all 0.1s ease-out;
+  pointer-events: none;
+
+  &.visible {
+    opacity: 1;
+    transform: translateY(0) translateX(-50%);
+    pointer-events: auto;
+  }
+`;
+
+const FloatingButton = styled.button`
   background: linear-gradient(120deg, #2196F3, #1565C0);
   color: white;
   border: none;
@@ -499,31 +515,139 @@ const FloatingButton = styled.button`
   font-size: 13px;
   cursor: pointer;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-  z-index: 1000;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: inherit;
-  opacity: 0;
-  transform: translateY(4px) translateX(-50%);
-  transition: all 0.1s ease-out;
-  pointer-events: none;
   gap: 4px;
   font-weight: 500;
-
-  &.visible {
-    opacity: 1;
-    transform: translateY(0) translateX(-50%);
-    pointer-events: auto;
-  }
+  transition: all 0.1s ease-out;
+  white-space: nowrap;
 
   &:hover {
     background: linear-gradient(120deg, #1E88E5, #0D47A1);
-    transform: translateY(0) translateX(-50%) scale(1.05);
+    transform: scale(1.05);
   }
 
   &:active {
-    transform: translateY(1px) translateX(-50%) scale(0.95);
+    transform: scale(0.95);
+  }
+
+  &:disabled {
+    opacity: 0.7;
+    cursor: wait;
+  }
+`;
+
+const RewriteButton = styled(FloatingButton)`
+  background: linear-gradient(120deg, #9C27B0, #7B1FA2);
+
+  &:hover {
+    background: linear-gradient(120deg, #8E24AA, #6A1B9A);
+  }
+`;
+
+const RewriteMenuContainer = styled.div`
+  display: flex;
+  gap: 4px;
+  align-items: center;
+`;
+
+const RewriteOptionButton = styled.button<{ variant?: 'flow' | 'formal' | 'custom' }>`
+  background: ${props => {
+    switch (props.variant) {
+      case 'flow': return 'linear-gradient(120deg, #9C27B0, #7B1FA2)';
+      case 'formal': return 'linear-gradient(120deg, #673AB7, #512DA8)';
+      case 'custom': return 'linear-gradient(120deg, #607D8B, #455A64)';
+      default: return 'linear-gradient(120deg, #9C27B0, #7B1FA2)';
+    }
+  }};
+  color: white;
+  border: none;
+  border-radius: 16px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  font-family: inherit;
+  font-weight: 500;
+  transition: all 0.15s ease-out;
+  white-space: nowrap;
+
+  &:hover {
+    transform: scale(1.05);
+    filter: brightness(1.1);
+  }
+
+  &:active {
+    transform: scale(0.95);
+  }
+
+  &:disabled {
+    opacity: 0.7;
+    cursor: wait;
+  }
+`;
+
+const CustomPromptContainer = styled.div`
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  background: white;
+  border-radius: 20px;
+  padding: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+`;
+
+const CustomPromptInput = styled.input`
+  border: none;
+  outline: none;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  width: 160px;
+  border-radius: 16px;
+  background: #f5f5f5;
+
+  &::placeholder {
+    color: #999;
+  }
+`;
+
+const CustomPromptSubmit = styled.button`
+  background: linear-gradient(120deg, #9C27B0, #7B1FA2);
+  color: white;
+  border: none;
+  border-radius: 12px;
+  padding: 4px 10px;
+  font-size: 11px;
+  cursor: pointer;
+  font-family: inherit;
+  font-weight: 500;
+  transition: all 0.1s ease-out;
+
+  &:hover {
+    filter: brightness(1.1);
+  }
+
+  &:disabled {
+    opacity: 0.7;
+    cursor: wait;
+  }
+`;
+
+const BackButton = styled.button`
+  background: transparent;
+  border: none;
+  color: #666;
+  cursor: pointer;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+  transition: color 0.1s;
+
+  &:hover {
+    color: #333;
   }
 `;
 
@@ -1624,19 +1748,19 @@ const useOpenAI = (apiKey: string | undefined) => {
 
         switch (mode) {
           case 'shakespeare':
-            systemPrompt = "You are an intelligent text completion system. Continue the user's text naturally with extensive, detailed content. Generate longer outputs that flow seamlessly from where the user left off, maintaining the context and expanding on the ideas present. Focus on developing the thoughts more fully while keeping a natural continuation.";
+            systemPrompt = "You autocomplete documents. You receive context showing what's been written. Continue the SAME document with multiple paragraphs that directly follow from and expand on the existing content. Stay on topic - don't start new unrelated stories. Write extensively but always as a natural continuation of what the user wrote. Output ONLY the continuation text.";
             temperature = 0.7;
-            tokens = 500; // Increased token count for longer outputs
+            tokens = 600;
             break;
           case 'sentence':
-            systemPrompt = "You are an intelligent text completion system. Complete the user's text naturally and concisely. Always end with a complete sentence.";
+            systemPrompt = "You autocomplete documents. You receive: [Earlier in document:], [Previous paragraph:], and [Current paragraph to continue:]. Complete the current sentence only. If [Start new paragraph here], write just one sentence that follows from the previous paragraph. Output ONLY the new text.";
             temperature = 0.7;
             tokens = maxTokens;
             break;
           case 'medium':
-            systemPrompt = "You are an intelligent text completion system. Complete the user's text naturally, matching their style and tone. Provide brief, contextual suggestions.";
-            temperature = 0.5;
-            tokens = maxTokens;
+            systemPrompt = "You autocomplete documents. You receive: [Earlier in document:], [Previous paragraph:], and [Current paragraph to continue:]. Continue naturally with a few sentences or a short paragraph based on context. Output ONLY the new text.";
+            temperature = 0.6;
+            tokens = 200;
             break;
         }
 
@@ -1649,7 +1773,7 @@ const useOpenAI = (apiKey: string | undefined) => {
             },
             {
               role: "user",
-              content: `Complete this text naturally (respond with ONLY the completion): ${text}`
+              content: `${text}`
             }
           ],
           max_tokens: tokens,
@@ -1658,7 +1782,31 @@ const useOpenAI = (apiKey: string | undefined) => {
         });
 
         setError(null);
-        const completionText = completion.choices[0]?.message?.content || "";
+        let completionText = completion.choices[0]?.message?.content || "";
+        
+        // Strip quotes if the AI wrapped the response in quotes
+        completionText = completionText.replace(/^["']|["']$/g, '').trim();
+        
+        // Strip repeated input from the beginning of the completion
+        const trimmedInput = text.trim().toLowerCase();
+        let trimmedCompletion = completionText.trim();
+        
+        // Check if completion starts with the input text (case insensitive)
+        if (trimmedCompletion.toLowerCase().startsWith(trimmedInput)) {
+          trimmedCompletion = trimmedCompletion.slice(trimmedInput.length).trim();
+        }
+        
+        // Check for partial overlap - the AI might repeat the last few words
+        const inputWords = text.trim().split(/\s+/);
+        for (let i = Math.min(inputWords.length, 5); i >= 1; i--) {
+          const lastNWords = inputWords.slice(-i).join(' ').toLowerCase();
+          if (trimmedCompletion.toLowerCase().startsWith(lastNWords)) {
+            trimmedCompletion = trimmedCompletion.slice(lastNWords.length).trim();
+            break;
+          }
+        }
+        
+        completionText = trimmedCompletion;
         
         // Only process for complete sentences in sentence mode
         if (mode === 'sentence') {
@@ -1796,6 +1944,125 @@ const Content: React.FC = () => {
     }
   }, [selectedText, addToChat, editorState, setEditorState]);
 
+  // State for rewrite menu
+  const [isRewriting, setIsRewriting] = useState(false);
+  const [rewriteMenuOpen, setRewriteMenuOpen] = useState(false);
+  const [showCustomInput, setShowCustomInput] = useState(false);
+  const [customPrompt, setCustomPrompt] = useState('');
+  const customInputRef = useRef<HTMLInputElement>(null);
+
+  // Focus custom input when it appears
+  useEffect(() => {
+    if (showCustomInput && customInputRef.current) {
+      customInputRef.current.focus();
+    }
+  }, [showCustomInput]);
+
+  // Reset rewrite menu when selection changes
+  useEffect(() => {
+    if (!selectedText) {
+      setRewriteMenuOpen(false);
+      setShowCustomInput(false);
+      setCustomPrompt('');
+    }
+  }, [selectedText]);
+
+  // Rewrite with specific prompt
+  const performRewrite = useCallback(async (prompt: string) => {
+    if (!selectedText || !openai) return;
+
+    try {
+      setIsRewriting(true);
+      
+      const completion = await openai.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [
+          {
+            role: "system",
+            content: prompt
+          },
+          {
+            role: "user",
+            content: selectedText
+          }
+        ],
+        max_completion_tokens: 500,
+        temperature: 0.7
+      });
+
+      const rewrittenText = completion.choices[0]?.message?.content?.trim();
+      
+      if (rewrittenText) {
+        // Replace the selected text with the rewritten text
+        const selection = editorState.getSelection();
+        const content = editorState.getCurrentContent();
+        
+        const newContent = Modifier.replaceText(
+          content,
+          selection,
+          rewrittenText
+        );
+
+        const newState = EditorState.push(
+          editorState,
+          newContent,
+          'insert-characters'
+        );
+
+        // Move cursor to end of inserted text
+        const newSelection = newState.getSelection().merge({
+          anchorOffset: selection.getStartOffset() + rewrittenText.length,
+          focusOffset: selection.getStartOffset() + rewrittenText.length,
+        });
+        
+        setEditorState(EditorState.forceSelection(newState, newSelection));
+      }
+      
+      // Reset all state
+      setButtonPosition(null);
+      setSelectedText('');
+      setRewriteMenuOpen(false);
+      setShowCustomInput(false);
+      setCustomPrompt('');
+    } catch (err) {
+      console.error('Error rewriting text:', err);
+    } finally {
+      setIsRewriting(false);
+    }
+  }, [selectedText, openai, editorState, setEditorState]);
+
+  // Handle rewrite button click - expands into menu
+  const handleRewriteClick = useCallback(() => {
+    setRewriteMenuOpen(true);
+  }, []);
+
+  // Handle improve flow click
+  const handleImproveFlow = useCallback(() => {
+    performRewrite("You are a writing assistant. Rewrite the given text to improve its flow and readability. Make it smoother and more natural while preserving the original meaning. Output ONLY the rewritten text, nothing else.");
+  }, [performRewrite]);
+
+  // Handle more formal click
+  const handleMoreFormal = useCallback(() => {
+    performRewrite("You are a writing assistant. Rewrite the given text to be more formal and professional. Use proper language and tone suitable for business or academic contexts while preserving the original meaning. Output ONLY the rewritten text, nothing else.");
+  }, [performRewrite]);
+
+  // Handle custom prompt submit
+  const handleCustomSubmit = useCallback(() => {
+    if (!customPrompt.trim()) return;
+    performRewrite(`You are a writing assistant. ${customPrompt.trim()}. Apply this to the given text while preserving the core meaning. Output ONLY the rewritten text, nothing else.`);
+  }, [customPrompt, performRewrite]);
+
+  // Handle custom input key press
+  const handleCustomKeyPress = useCallback((e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleCustomSubmit();
+    } else if (e.key === 'Escape') {
+      setShowCustomInput(false);
+      setCustomPrompt('');
+    }
+  }, [handleCustomSubmit]);
+
   // Improved editor change handler with debouncing
   const handleEditorChange = useCallback((newState: EditorState) => {
     const selection = newState.getSelection();
@@ -1804,21 +2071,18 @@ const Content: React.FC = () => {
     const text = block.getText();
     const cursorPosition = selection.getStartOffset();
     const isAtEndOfBlock = cursorPosition === text.length;
-    const isLastBlock = block.getKey() === content.getLastBlock().getKey();
+    // isLastBlock removed - autocomplete now works anywhere in document
 
     // Check if we've moved to a new block (e.g., by hitting enter)
     const oldSelection = editorState.getSelection();
     const hasBlockChanged = selection.getStartKey() !== oldSelection.getStartKey();
 
-    // Clear suggestion if:
-    // 1. Cursor is not at end of block, or
-    // 2. We're not in the last block, or
-    // 3. We've moved to a new block
-    if (!isAtEndOfBlock || !isLastBlock || hasBlockChanged) {
+    // Clear suggestion if cursor moved or content changed
+    if (!isAtEndOfBlock || hasBlockChanged) {
       clearSuggestion();
-      setEditorState(newState);
-      return;
     }
+    
+    // Don't return early - continue to check if we should request a new suggestion
 
     if (suggestion && text.slice(suggestion.startOffset) !== suggestion.text.slice(0, text.length - suggestion.startOffset)) {
       clearSuggestion();
@@ -1826,13 +2090,60 @@ const Content: React.FC = () => {
 
     // Debounced suggestion request
     const requestSuggestion = async () => {
-      if (isRequesting || !isAtEndOfBlock || !isLastBlock || !text.trim() || text.trim().length < 2) {
+      // Get FULL document context - all paragraphs
+      const allBlocks = content.getBlocksAsArray();
+      const currentBlockIndex = allBlocks.findIndex(b => b.getKey() === block.getKey());
+      
+      // Build context - separate earlier content from the most recent paragraph
+      let earlierContext = '';
+      let previousParagraph = '';
+      
+      for (let i = 0; i < currentBlockIndex; i++) {
+        const blockText = allBlocks[i].getText().trim();
+        if (blockText) {
+          // Keep track of the last non-empty paragraph
+          if (previousParagraph) {
+            earlierContext += previousParagraph + '\n\n';
+          }
+          previousParagraph = blockText;
+        }
+      }
+      
+      // Current line text
+      const currentText = text.trim();
+      
+      // If current line is empty but we have context, still allow suggestion
+      const hasContext = previousParagraph.length > 0 || earlierContext.length > 0;
+      const hasCurrentText = currentText.length >= 2;
+      
+      if (isRequesting || !isAtEndOfBlock || (!hasCurrentText && !hasContext)) {
         return;
       }
       
       try {
         setIsRequesting(true);
-        const completionText = await getCompletion(text, { mode: autocompleteMode });
+        
+        // Build structured context for the AI
+        let textToComplete = '';
+        
+        // Add earlier document context if exists
+        if (earlierContext) {
+          textToComplete = '[Earlier in document:]\n' + earlierContext + '\n';
+        }
+        
+        // Add the most recent completed paragraph with clear label
+        if (previousParagraph) {
+          textToComplete += '[Previous paragraph:]\n' + previousParagraph + '\n\n';
+        }
+        
+        // Add current paragraph context
+        if (currentText) {
+          textToComplete += '[Current paragraph to continue:]\n' + currentText;
+        } else if (hasContext) {
+          textToComplete += '[Start new paragraph here - continue from previous paragraph]';
+        }
+        
+        const completionText = await getCompletion(textToComplete, { mode: autocompleteMode });
         
         const hasSpaceBeforeCursor = text.charAt(cursorPosition - 1) === ' ';
         const processedSuggestion = hasSpaceBeforeCursor ? 
@@ -1854,8 +2165,18 @@ const Content: React.FC = () => {
       }
     };
 
-    if (isAtEndOfBlock && isLastBlock && (!suggestion || text.length <= suggestion.startOffset)) {
-      debounce(requestSuggestion, 300)();
+    // Trigger suggestion - allow empty lines if document has context
+    const allBlocks = content.getBlocksAsArray();
+    const currentBlockIndex = allBlocks.findIndex(b => b.getKey() === block.getKey());
+    const hasDocContext = allBlocks.some((b, i) => i < currentBlockIndex && b.getText().trim());
+    
+    const shouldRequest = isAtEndOfBlock && 
+      (text.trim().length >= 2 || (text.trim().length === 0 && hasDocContext)) &&
+      (!suggestion || text.length <= suggestion.startOffset);
+    
+    if (shouldRequest) {
+      // Faster debounce for better responsiveness
+      debounce(requestSuggestion, 200)();
     }
 
     setEditorState(newState);
@@ -1953,6 +2274,9 @@ const Content: React.FC = () => {
           flexDirection: 'column'
         }}
         onClick={handleSelectionChange}
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
       >
         <Editor
           ref={editorRef}
@@ -1961,19 +2285,83 @@ const Content: React.FC = () => {
           handleKeyCommand={handleEditorKeyCommand}
           keyBindingFn={keyBindingFn}
           placeholder="Start typing..."
+          spellCheck={false}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
         />
-        {buttonPosition && selectedText && addToChat && (
-          <FloatingButton
+        {buttonPosition && selectedText && (
+          <FloatingButtonContainer
             className="visible"
             style={{
-              position: 'absolute',
               top: buttonPosition.top,
               left: buttonPosition.left
             }}
-            onClick={handleFloatingButtonClick}
           >
-            Add to chat
-          </FloatingButton>
+            {!rewriteMenuOpen ? (
+              // Initial state: Add to chat + Rewrite buttons
+              <>
+                {addToChat && (
+                  <FloatingButton onClick={handleFloatingButtonClick}>
+                    Add to chat
+                  </FloatingButton>
+                )}
+                <RewriteButton onClick={handleRewriteClick}>
+                  Rewrite
+                </RewriteButton>
+              </>
+            ) : showCustomInput ? (
+              // Custom prompt input
+              <CustomPromptContainer>
+                <BackButton onClick={() => setShowCustomInput(false)} title="Back">
+                  ←
+                </BackButton>
+                <CustomPromptInput
+                  ref={customInputRef}
+                  type="text"
+                  placeholder="Enter custom instruction..."
+                  value={customPrompt}
+                  onChange={(e) => setCustomPrompt(e.target.value)}
+                  onKeyDown={handleCustomKeyPress}
+                  disabled={isRewriting}
+                />
+                <CustomPromptSubmit 
+                  onClick={handleCustomSubmit}
+                  disabled={isRewriting || !customPrompt.trim()}
+                >
+                  {isRewriting ? '...' : 'Go'}
+                </CustomPromptSubmit>
+              </CustomPromptContainer>
+            ) : (
+              // Rewrite menu: three options
+              <RewriteMenuContainer>
+                <BackButton onClick={() => setRewriteMenuOpen(false)} title="Back">
+                  ←
+                </BackButton>
+                <RewriteOptionButton 
+                  variant="flow" 
+                  onClick={handleImproveFlow}
+                  disabled={isRewriting}
+                >
+                  {isRewriting ? '...' : 'Improve flow'}
+                </RewriteOptionButton>
+                <RewriteOptionButton 
+                  variant="formal" 
+                  onClick={handleMoreFormal}
+                  disabled={isRewriting}
+                >
+                  {isRewriting ? '...' : 'More formal'}
+                </RewriteOptionButton>
+                <RewriteOptionButton 
+                  variant="custom" 
+                  onClick={() => setShowCustomInput(true)}
+                  disabled={isRewriting}
+                >
+                  Custom
+                </RewriteOptionButton>
+              </RewriteMenuContainer>
+            )}
+          </FloatingButtonContainer>
         )}
         {suggestion && (
           <div
@@ -1983,9 +2371,7 @@ const Content: React.FC = () => {
               top: 0,
               left: 0,
               right: 0,
-              bottom: 0,
-              pointerEvents: 'none',
-              overflow: 'hidden'
+              pointerEvents: 'none'
             }}
           >
             <div className="DraftEditor-editorContainer">
@@ -2004,34 +2390,69 @@ const Content: React.FC = () => {
                     const blockMap = editorState.getCurrentContent().getBlockMap();
                     const currentKey = editorState.getSelection().getStartKey();
                     
-                    // Get block keys in order
-                    const blockKeys: string[] = [];
-                    blockMap.forEach((_, key) => {
-                      if (key) blockKeys.push(key);
+                    // Get actual Draft.js blocks to copy their page break margins
+                    const actualBlocks = containerRef.current?.querySelectorAll('[data-block="true"]');
+                    const blockMargins: Map<number, string> = new Map();
+                    actualBlocks?.forEach((block, index) => {
+                      const margin = (block as HTMLElement).style.marginBottom;
+                      if (margin) {
+                        blockMargins.set(index, margin);
+                      }
                     });
-                    const currentBlockIndex = blockKeys.indexOf(currentKey);
                     
+                    let blockIndex = 0;
                     blockMap.forEach((block, key) => {
                       if (!block || !key) return;
                       
                       const isCurrentBlock = key === currentKey;
-                      const blockIndex = blockKeys.indexOf(key);
+                      const blockText = block.getText();
+                      const currentIndex = blockIndex++;
                       
+                      // Get the page break margin from the actual block (if any)
+                      const pageBreakMargin = blockMargins.get(currentIndex) || '';
+                      
+                      // For the current block, show hidden text + inline suggestion
+                      // For other blocks, just show the hidden text for spacing
                       blocks.push(
-                        <div key={key} style={{ position: 'relative' }}>
-                          <span style={{ visibility: 'hidden' }}>
-                            {block.getText() || '\n'}
-                          </span>
-                          {isCurrentBlock && (
-                            <InlineSuggestion>
-                              {suggestion.text}
-                            </InlineSuggestion>
-                          )}
-                          {/* Add empty lines for blocks between the last non-empty block and current block */}
-                          {isCurrentBlock && blockIndex > 0 && block.getText() === '' && (
-                            Array.from({ length: blockIndex - currentBlockIndex }).map((_, i) => (
-                              <div key={`empty-${i}`} style={{ height: '1.5em' }} />
-                            ))
+                        <div key={key} style={{ 
+                          position: 'relative', 
+                          minHeight: '1.5em',
+                          whiteSpace: 'pre-wrap',
+                          marginBottom: pageBreakMargin || undefined
+                        }}>
+                          {isCurrentBlock ? (
+                            // Current block: hidden text followed immediately by suggestion (inline)
+                            // Split suggestion by paragraphs/newlines for proper page flow
+                            <>
+                              <span style={{ visibility: 'hidden' }}>
+                                {blockText}
+                              </span>
+                              {(() => {
+                                // Split suggestion into paragraphs for page-aware rendering
+                                const suggestionParts = suggestion.text.split(/\n\n|\n/);
+                                if (suggestionParts.length <= 1) {
+                                  // Single paragraph - render inline
+                                  return <InlineSuggestion>{suggestion.text}</InlineSuggestion>;
+                                }
+                                // Multiple paragraphs - render each as block for page breaks
+                                return suggestionParts.map((part, idx) => (
+                                  <InlineSuggestion 
+                                    key={idx} 
+                                    style={{ 
+                                      display: idx === 0 ? 'inline' : 'block',
+                                      marginTop: idx > 0 ? '1em' : undefined
+                                    }}
+                                  >
+                                    {part}
+                                  </InlineSuggestion>
+                                ));
+                              })()}
+                            </>
+                          ) : (
+                            // Other blocks: just hidden placeholder for spacing
+                            <span style={{ visibility: 'hidden' }}>
+                              {blockText || '\u200B'}
+                            </span>
                           )}
                         </div>
                       );
@@ -2160,65 +2581,82 @@ const EditorProvider: React.FC<{
   }, []);
 
   const insertText = useCallback((text: string) => {
-    const currentContent = editorState.getCurrentContent();
-    const selection = editorState.getSelection();
+    let currentContent = editorState.getCurrentContent();
+    let selection = editorState.getSelection();
+    let newEditorState = editorState;
     
-    // Create new content state with the inserted text
-    const newContent = Modifier.insertText(
-      currentContent,
-      selection,
-      text
-    );
+    // Split text by newlines to create proper blocks (like typing would)
+    const paragraphs = text.split(/\n/);
     
-    // Push the new content state with the correct change type
-    const newEditorState = EditorState.push(
-      editorState,
-      newContent,
-      'insert-characters'
-    );
+    for (let i = 0; i < paragraphs.length; i++) {
+      const paragraph = paragraphs[i];
+      
+      if (i > 0) {
+        // Insert a block break (like pressing Enter)
+        currentContent = Modifier.splitBlock(currentContent, selection);
+        newEditorState = EditorState.push(newEditorState, currentContent, 'split-block');
+        selection = newEditorState.getSelection();
+        currentContent = newEditorState.getCurrentContent();
+      }
+      
+      if (paragraph.length > 0) {
+        // Insert the paragraph text
+        currentContent = Modifier.insertText(currentContent, selection, paragraph);
+        newEditorState = EditorState.push(newEditorState, currentContent, 'insert-characters');
+        selection = newEditorState.getSelection();
+        currentContent = newEditorState.getCurrentContent();
+      }
+    }
     
-    // Create a new selection at the end of the inserted text
-    const newSelection = newEditorState.getSelection().merge({
-      anchorOffset: selection.getAnchorOffset() + text.length,
-      focusOffset: selection.getFocusOffset() + text.length,
-    });
-    
-    // Force the new selection and set the editor state
-    setEditorState(EditorState.forceSelection(newEditorState, newSelection));
+    // Set the final editor state
+    setEditorState(newEditorState);
   }, [editorState]);
 
   const replaceText = useCallback((text: string) => {
-    const currentContent = editorState.getCurrentContent();
-    const selection = editorState.getSelection();
+    // First, clear all content by selecting all and removing
+    const firstBlock = editorState.getCurrentContent().getFirstBlock();
+    const lastBlock = editorState.getCurrentContent().getLastBlock();
     
-    // Select all content
-    const selectAll = selection.merge({
+    const selectAllSelection = editorState.getSelection().merge({
+      anchorKey: firstBlock.getKey(),
       anchorOffset: 0,
-      focusOffset: currentContent.getPlainText().length,
+      focusKey: lastBlock.getKey(),
+      focusOffset: lastBlock.getLength(),
     });
     
-    // Create new content state with the replaced text
-    const newContent = Modifier.replaceText(
-      currentContent,
-      selectAll,
-      text
+    let currentContent = Modifier.removeRange(
+      editorState.getCurrentContent(),
+      selectAllSelection,
+      'forward'
     );
+    let newEditorState = EditorState.push(editorState, currentContent, 'remove-range');
+    let selection = newEditorState.getSelection();
     
-    // Push the new content state with the correct change type
-    const newEditorState = EditorState.push(
-      editorState,
-      newContent,
-      'insert-characters'
-    );
+    // Now insert the new text with proper paragraph handling
+    const paragraphs = text.split(/\n/);
     
-    // Create a new selection at the end of the replaced text
-    const newSelection = newEditorState.getSelection().merge({
-      anchorOffset: text.length,
-      focusOffset: text.length,
-    });
+    for (let i = 0; i < paragraphs.length; i++) {
+      const paragraph = paragraphs[i];
+      
+      if (i > 0) {
+        // Insert a block break (like pressing Enter)
+        currentContent = Modifier.splitBlock(currentContent, selection);
+        newEditorState = EditorState.push(newEditorState, currentContent, 'split-block');
+        selection = newEditorState.getSelection();
+        currentContent = newEditorState.getCurrentContent();
+      }
+      
+      if (paragraph.length > 0) {
+        // Insert the paragraph text
+        currentContent = Modifier.insertText(currentContent, selection, paragraph);
+        newEditorState = EditorState.push(newEditorState, currentContent, 'insert-characters');
+        selection = newEditorState.getSelection();
+        currentContent = newEditorState.getCurrentContent();
+      }
+    }
     
-    // Force the new selection and set the editor state
-    setEditorState(EditorState.forceSelection(newEditorState, newSelection));
+    // Set the final editor state
+    setEditorState(newEditorState);
   }, [editorState]);
 
   const handleAddToChat = useCallback((text: string) => {

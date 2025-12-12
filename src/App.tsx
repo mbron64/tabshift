@@ -2,6 +2,7 @@ import React, { useState, useCallback, useRef, useEffect, useContext, useImperat
 import styled from '@emotion/styled';
 import TextEditor, { EditorContext } from './components/TextEditor.tsx';
 import OpenAI from 'openai';
+import mammoth from 'mammoth';
 
 const AppContainer = styled.div`
   display: flex;
@@ -118,17 +119,188 @@ const EditorContainer = styled.main<EditorContainerProps>`
   }
 `;
 
+const PAGE_HEIGHT = 1056; // Standard US Letter page height in pixels (11 inches at 96 DPI)
+const PAGE_PADDING = 40;
+const PAGE_GAP = 24; // Gap between pages
+const CONTENT_HEIGHT = PAGE_HEIGHT - (PAGE_PADDING * 2); // Usable content area per page
+
 const EditorWrapper = styled.div`
   width: 100%;
   max-width: 800px;
-  min-height: 1100px;
-  background-color: white;
-  box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
-  border-radius: 4px;
-  padding: 40px;
-  margin-bottom: 2rem;
   position: relative;
 `;
+
+const PagesContainer = styled.div`
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  position: relative;
+`;
+
+// Page background - visual page with shadow
+const PageBackground = styled.div<{ pageIndex: number }>`
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: ${props => props.pageIndex * (PAGE_HEIGHT + PAGE_GAP)}px;
+  width: 100%;
+  height: ${PAGE_HEIGHT}px;
+  background: white;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12), 0 0 1px rgba(0, 0, 0, 0.08);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 0;
+`;
+
+// Page number displayed at bottom center of each page
+const PageNumber = styled.div`
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  font-size: 12px;
+  color: #999;
+  font-family: 'Space Grotesk', sans-serif;
+  pointer-events: none;
+  z-index: 3;
+`;
+
+// Content wrapper with padding
+const PageContentWrapper = styled.div`
+  padding: ${PAGE_PADDING}px;
+  min-height: ${CONTENT_HEIGHT}px;
+  position: relative;
+  
+  /* Ensure blocks don't break in the middle */
+  & .public-DraftStyleDefault-block {
+    break-inside: avoid;
+  }
+`;
+
+// Content layer that flows over the page backgrounds
+const EditorContentLayer = styled.div`
+  position: relative;
+  z-index: 1;
+  width: 100%;
+`;
+
+// Multi-page editor wrapper - pages are backgrounds, content flows over them
+const MultiPageEditor: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [pageCount, setPageCount] = useState(1);
+  
+  // Calculate pages needed based on content height
+  const calculatePageBreaks = useCallback(() => {
+    if (!contentRef.current) return;
+    
+    // Measure content height (including padding)
+    const contentHeight = contentRef.current.scrollHeight;
+    
+    // Each page holds PAGE_HEIGHT worth of content
+    const pagesNeeded = Math.max(1, Math.ceil(contentHeight / PAGE_HEIGHT));
+    
+    setPageCount(pagesNeeded);
+  }, []);
+  
+  // Set up observers and recalculate on changes
+  useEffect(() => {
+    let timeoutId: NodeJS.Timeout;
+    let quickCheckCount = 10;
+    
+    const debouncedCalculate = () => {
+      clearTimeout(timeoutId);
+      timeoutId = setTimeout(calculatePageBreaks, 20);
+    };
+    
+    const immediateCalculate = () => {
+      calculatePageBreaks();
+      quickCheckCount = 10;
+    };
+    
+    immediateCalculate();
+    setTimeout(immediateCalculate, 50);
+    setTimeout(immediateCalculate, 100);
+    setTimeout(immediateCalculate, 200);
+    
+    const observer = new MutationObserver((mutations) => {
+      const isStyleChange = mutations.every(m => 
+        m.type === 'attributes' && m.attributeName === 'style'
+      );
+      if (!isStyleChange) {
+        immediateCalculate();
+        setTimeout(immediateCalculate, 50);
+      }
+    });
+    
+    if (contentRef.current) {
+      observer.observe(contentRef.current, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true
+      });
+    }
+    
+    const editorRoot = document.querySelector('.DraftEditor-root');
+    if (editorRoot) {
+      observer.observe(editorRoot, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true
+      });
+    }
+    
+    window.addEventListener('resize', debouncedCalculate);
+    
+    const interval = setInterval(() => {
+      if (quickCheckCount > 0) {
+        calculatePageBreaks();
+        quickCheckCount--;
+      }
+    }, 100);
+    
+    return () => {
+      clearTimeout(timeoutId);
+      observer.disconnect();
+      window.removeEventListener('resize', debouncedCalculate);
+      clearInterval(interval);
+    };
+  }, [calculatePageBreaks]);
+
+  const totalHeight = pageCount * PAGE_HEIGHT + (pageCount - 1) * PAGE_GAP;
+
+  return (
+    <EditorWrapper>
+      <PagesContainer style={{ minHeight: totalHeight }}>
+        {/* Page backgrounds */}
+        {Array.from({ length: pageCount }, (_, i) => (
+          <PageBackground key={`page-bg-${i}`} pageIndex={i} />
+        ))}
+        
+        {/* Page numbers */}
+        {Array.from({ length: pageCount }, (_, i) => (
+          <PageNumber key={`page-num-${i}`} style={{ 
+            position: 'absolute',
+            top: i * (PAGE_HEIGHT + PAGE_GAP) + PAGE_HEIGHT - 28,
+            left: '50%',
+            transform: 'translateX(-50%)'
+          }}>
+            {i + 1}
+          </PageNumber>
+        ))}
+        
+        {/* Single editor content layer */}
+        <EditorContentLayer>
+          <PageContentWrapper ref={contentRef}>
+            {children}
+          </PageContentWrapper>
+        </EditorContentLayer>
+      </PagesContainer>
+    </EditorWrapper>
+  );
+};
 
 const SidePanel = styled.div<{ isOpen: boolean; width: number; isResizing: boolean }>`
   width: ${props => props.isOpen ? `${props.width}px` : '0'};
@@ -357,11 +529,75 @@ const ActionButton = styled.button`
   }
 `;
 
-const ChatInputContainer = styled.div<{ hasMessages: boolean }>`
+const ChatInputContainer = styled.div<{ hasMessages: boolean; isDragOver?: boolean }>`
   padding: 0.5rem;
-  background-color: #FFFFFF;
-  border-top: ${props => props.hasMessages ? '1px solid #E5E5E5' : 'none'};
-  border-bottom: ${props => !props.hasMessages ? '1px solid #E5E5E5' : 'none'};
+  position: relative;
+  background-color: ${props => props.isDragOver ? 'rgba(33, 150, 243, 0.08)' : '#FFFFFF'};
+  border-top: ${props => props.isDragOver ? 'none' : (props.hasMessages ? '1px solid #E5E5E5' : 'none')};
+  border-bottom: ${props => props.isDragOver ? 'none' : (!props.hasMessages ? '1px solid #E5E5E5' : 'none')};
+  border: ${props => props.isDragOver ? '2px dashed #2196F3' : 'none'};
+  border-radius: ${props => props.isDragOver ? '8px' : '0'};
+  margin: ${props => props.isDragOver ? '4px' : '0'};
+  transition: all 0.15s ease;
+`;
+
+const DropZoneOverlay = styled.div<{ isVisible: boolean }>`
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(33, 150, 243, 0.1);
+  border: 2px dashed #2196F3;
+  border-radius: 8px;
+  display: ${props => props.isVisible ? 'flex' : 'none'};
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+  pointer-events: none;
+`;
+
+const DropZoneText = styled.div`
+  background: #2196F3;
+  color: white;
+  padding: 8px 16px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 500;
+`;
+
+const ChatInputFooter = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding: 0 4px;
+`;
+
+const ModelSelector = styled.select`
+  padding: 4px 8px;
+  border: none;
+  background-color: transparent;
+  color: #2C2C2C;
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 16px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%23757575' d='M0 0l5 6 5-6z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0 center;
+  
+  &:hover {
+    color: #000;
+  }
+`;
+
+const ModelLabel = styled.span`
+  font-size: 11px;
+  color: #757575;
+  margin-right: 6px;
 `;
 
 const ChatInput = styled.textarea`
@@ -445,43 +681,46 @@ const FileList = styled.div`
   }
 `;
 
-const FileItem = styled.div`
+const FileItem = styled.div<{ isAttached?: boolean }>`
   padding: 0.5rem;
+  padding-right: 28px;
   border-radius: 4px;
   cursor: pointer;
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  transition: background-color 0.2s ease;
+  transition: all 0.2s ease;
   position: relative;
+  background-color: ${props => props.isAttached ? 'rgba(76, 175, 80, 0.1)' : 'transparent'};
+  border: 1px solid ${props => props.isAttached ? 'rgba(76, 175, 80, 0.3)' : 'transparent'};
 
   &:hover {
-    background-color: rgba(33, 150, 243, 0.05);
+    background-color: ${props => props.isAttached ? 'rgba(76, 175, 80, 0.15)' : 'rgba(33, 150, 243, 0.05)'};
   }
 
-  button {
+  .delete-file-btn {
     background: none;
     border: none;
-    color: #666;
-    font-size: 14px;
-    padding: 4px;
+    color: #999;
+    font-size: 16px;
+    padding: 2px 6px;
     cursor: pointer;
     display: flex;
     align-items: center;
     opacity: 0;
     transition: opacity 0.2s ease;
     position: absolute;
-    right: 8px;
+    right: 4px;
     top: 50%;
     transform: translateY(-50%);
 
     &:hover {
       opacity: 1;
-      color: #333;
+      color: #666;
     }
   }
 
-  &:hover button {
+  &:hover .delete-file-btn {
     opacity: 0.6;
   }
 `;
@@ -640,12 +879,27 @@ interface ChatInterfaceProps {
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   initialInputValue?: string;
   autoFocus?: boolean;
+  onFilesCleared?: () => void;
+  onFileAttached?: (fileName: string) => void;
+  onFileRemoved?: (fileName: string) => void;
 }
 
-// Update token limits for GPT-4-mini
-const TOKEN_LIMIT = 200000; // TPM limit for gpt-4-mini
-const BUFFER_TOKENS = 20000; // 10% buffer for safety
-const MAX_TOKENS_PER_REQUEST = 128000; // Maximum context size per request
+// Available AI models
+const AI_MODELS = [
+  { id: 'gpt-5-mini', name: 'GPT-5 Mini', contextWindow: 400000 },
+  { id: 'gpt-5', name: 'GPT-5', contextWindow: 400000 },
+  { id: 'gpt-5-nano', name: 'GPT-5 Nano', contextWindow: 400000 },
+  { id: 'gpt-4.1', name: 'GPT-4.1', contextWindow: 1000000 },
+  { id: 'gpt-4o', name: 'GPT-4o', contextWindow: 128000 },
+  { id: 'gpt-4o-mini', name: 'GPT-4o Mini', contextWindow: 128000 },
+] as const;
+
+type AIModelId = typeof AI_MODELS[number]['id'];
+
+// Update token limits (will be adjusted based on selected model)
+const TOKEN_LIMIT = 400000; // Default TPM limit
+const BUFFER_TOKENS = 40000; // 10% buffer for safety
+const MAX_TOKENS_PER_REQUEST = 400000; // Default max context size
 const TPM_WINDOW_MS = 60000; // 1 minute in milliseconds
 
 interface TokenUsage {
@@ -677,11 +931,15 @@ const tokenizeMessage = (message: ChatMessage): TokenizedMessage => {
 };
 
 const ChatInterface = forwardRef<
-  { addFilesToMessage: (files: Array<{ name: string; content: string; type: string }>) => void },
+  { 
+    addFilesToMessage: (files: Array<{ name: string; content: string; type: string }>) => void;
+    removeFileByName: (fileName: string) => void;
+  },
   ChatInterfaceProps
->(({ messages, setMessages, initialInputValue = '', autoFocus = false }, ref) => {
+>(({ messages, setMessages, initialInputValue = '', autoFocus = false, onFilesCleared, onFileAttached, onFileRemoved }, ref) => {
   const [inputValue, setInputValue] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState('');
   const [inputHistory, setInputHistory] = useState<string[]>([]);
@@ -691,6 +949,7 @@ const ChatInterface = forwardRef<
     content: string;
     type: string;
   }>>([]);
+  const [selectedModel, setSelectedModel] = useState<AIModelId>('gpt-5-mini');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const openai = useRef<OpenAI>();
   const editorRef = useRef<HTMLTextAreaElement>(null);
@@ -704,9 +963,14 @@ const ChatInterface = forwardRef<
     setAttachedFiles(prev => [...prev, ...files]);
   }, []);
 
+  const removeFileByName = useCallback((fileName: string) => {
+    setAttachedFiles(prev => prev.filter(f => f.name !== fileName));
+  }, []);
+
   useImperativeHandle(ref, () => ({
-    addFilesToMessage
-  }), [addFilesToMessage]);
+    addFilesToMessage,
+    removeFileByName
+  }), [addFilesToMessage, removeFileByName]);
 
   useEffect(() => {
     if (initialInputValue) {
@@ -848,11 +1112,35 @@ const ChatInterface = forwardRef<
       }> = [];
       let currentTokens = baseTokenCount;
 
+      const truncatedAttachments: string[] = [];
+      
       for (const attachment of sortedAttachments) {
         const attachmentTokens = estimateTokenCount(`${attachment.name}:\n${attachment.content}`);
-        if (currentTokens + attachmentTokens <= availableTokens) {
+        const remainingTokens = availableTokens - currentTokens;
+        
+        if (attachmentTokens <= remainingTokens) {
+          // File fits entirely
           fittingAttachments.push(attachment);
           currentTokens += attachmentTokens;
+        } else if (remainingTokens > 1000) {
+          // Truncate the file to fit remaining space (keep at least 1000 tokens worth)
+          const headerTokens = estimateTokenCount(`${attachment.name}:\n`);
+          const availableContentTokens = remainingTokens - headerTokens - 100; // 100 token buffer for truncation notice
+          const maxContentChars = availableContentTokens * 4; // ~4 chars per token
+          
+          if (maxContentChars > 500) {
+            const truncatedContent = attachment.content.substring(0, maxContentChars) + 
+              `\n\n[... Content truncated. Original file was ${Math.round(attachment.content.length / 1000)}k characters ...]`;
+            
+            fittingAttachments.push({
+              ...attachment,
+              content: truncatedContent
+            });
+            truncatedAttachments.push(attachment.name);
+            currentTokens = availableTokens; // We've used all available space
+          } else {
+            skippedAttachments.push(attachment.name);
+          }
         } else {
           skippedAttachments.push(attachment.name);
         }
@@ -865,18 +1153,25 @@ const ChatInterface = forwardRef<
         };
       }
 
-      // If any attachments were skipped, add a note to the message
+      // Add notes about truncated or skipped files
+      const notes: string[] = [];
+      if (truncatedAttachments.length > 0) {
+        notes.push(`Truncated to fit: ${truncatedAttachments.join(', ')}`);
+      }
       if (skippedAttachments.length > 0) {
+        notes.push(`Skipped (no space): ${skippedAttachments.join(', ')}`);
+      }
+      if (notes.length > 0) {
         finalMessage = {
           ...finalMessage,
-          text: `${finalMessage.text}\n\nNote: Some attachments were too large and were skipped: ${skippedAttachments.join(', ')}`
+          text: `${finalMessage.text}\n\nNote: ${notes.join('. ')}`
         };
       }
     }
     
     setMessages(prev => [...prev, finalMessage]);
     setInputValue('');
-    setAttachedFiles([]);
+    // Keep attached files for continued conversation - user can manually remove if needed
     setIsTyping(true);
 
     try {
@@ -905,8 +1200,7 @@ const ChatInterface = forwardRef<
       
       const completion = await openai.current.chat.completions.create({
         messages: contextMessages.map(({ role, content }) => ({ role, content })),
-        model: "gpt-4o-mini",
-        temperature: 0.7
+        model: selectedModel
       });
 
       // Track token usage
@@ -939,6 +1233,48 @@ const ChatInterface = forwardRef<
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
+    }
+  };
+
+  // Drag and drop handlers for receiving files from sources panel
+  const handleChatDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer.types.includes('application/json')) {
+      setIsDragOver(true);
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  };
+
+  const handleChatDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+  };
+
+  const handleChatDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    
+    try {
+      const data = e.dataTransfer.getData('application/json');
+      if (data) {
+        const file = JSON.parse(data);
+        if (file.name && file.content) {
+          setAttachedFiles(prev => {
+            // Avoid duplicates
+            if (prev.some(f => f.name === file.name)) {
+              return prev;
+            }
+            // Notify parent about the attachment
+            onFileAttached?.(file.name);
+            return [...prev, file];
+          });
+        }
+      }
+    } catch (error) {
+      console.error('Error handling drop:', error);
     }
   };
 
@@ -1056,7 +1392,11 @@ const ChatInterface = forwardRef<
   };
 
   const handleRemoveFile = (indexToRemove: number) => {
+    const fileToRemove = attachedFiles[indexToRemove];
     setAttachedFiles(prev => prev.filter((_, index) => index !== indexToRemove));
+    if (fileToRemove) {
+      onFileRemoved?.(fileToRemove.name);
+    }
   };
 
   return (
@@ -1113,7 +1453,31 @@ const ChatInterface = forwardRef<
         )}
         <div ref={messagesEndRef} />
       </ChatMessages>
-      <ChatInputContainer hasMessages={messages.length > 0}>
+      <ChatInputContainer 
+        hasMessages={messages.length > 0}
+        isDragOver={isDragOver}
+        onDragOver={handleChatDragOver}
+        onDragLeave={handleChatDragLeave}
+        onDrop={handleChatDrop}
+      >
+        {isDragOver && (
+          <div style={{ 
+            position: 'absolute', 
+            top: '50%', 
+            left: '50%', 
+            transform: 'translate(-50%, -50%)',
+            background: '#2196F3',
+            color: 'white',
+            padding: '8px 16px',
+            borderRadius: '4px',
+            fontSize: '13px',
+            fontWeight: 500,
+            zIndex: 10,
+            pointerEvents: 'none'
+          }}>
+            📎 Drop file to attach
+          </div>
+        )}
         {isEditing ? (
           <form onSubmit={(e) => { e.preventDefault(); handleEditSubmit(); }}>
             <ChatInput
@@ -1159,6 +1523,24 @@ const ChatInterface = forwardRef<
               placeholder="Ask anything (⌘L), @ to mention documents, ⇅ to select"
               disabled={isTyping}
             />
+            <ChatInputFooter>
+              <div style={{ display: 'flex', alignItems: 'center' }}>
+                <ModelLabel>Model:</ModelLabel>
+                <ModelSelector 
+                  value={selectedModel} 
+                  onChange={(e) => setSelectedModel(e.target.value as AIModelId)}
+                >
+                  {AI_MODELS.map(model => (
+                    <option key={model.id} value={model.id}>
+                      {model.name}
+                    </option>
+                  ))}
+                </ModelSelector>
+              </div>
+              <span style={{ fontSize: '11px', color: '#757575' }}>
+                {isTyping ? 'Thinking...' : 'Press Enter to send'}
+              </span>
+            </ChatInputFooter>
           </form>
         )}
       </ChatInputContainer>
@@ -1244,14 +1626,81 @@ interface DirectoryEntry {
   children?: DirectoryEntry[];
 }
 
+const AddToChatButton = styled.button`
+  background: #2196F3;
+  border: none;
+  color: white;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  margin-left: auto;
+  white-space: nowrap;
+
+  &:hover {
+    background: #1976D2;
+  }
+`;
+
+const AttachedBadge = styled.button`
+  background: #4CAF50;
+  border: none;
+  color: white;
+  font-size: 10px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: background 0.2s ease;
+
+  &:hover {
+    background: #388E3C;
+  }
+`;
+
+const FileItemWrapper = styled.div<{ isDragging?: boolean }>`
+  opacity: ${props => props.isDragging ? 0.5 : 1};
+  cursor: grab;
+  
+  &:active {
+    cursor: grabbing;
+  }
+  
+  &:hover .add-to-chat-btn {
+    opacity: 1;
+  }
+`;
+
 const DocumentUploader: React.FC<{
   onAddToChat?: (files: Array<{ name: string; content: string; type: string }>) => void;
-}> = ({ onAddToChat }) => {
+  onRemoveFromChat?: (fileName: string) => void;
+  attachedFileNames?: string[];
+}> = ({ onAddToChat, onRemoveFromChat, attachedFileNames = [] }) => {
   const [documents, setDocuments] = useState<Document[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  const [draggingDocId, setDraggingDocId] = useState<string | null>(null);
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleFileDragStart = (e: React.DragEvent, doc: Document) => {
+    setDraggingDocId(doc.id);
+    e.dataTransfer.setData('application/json', JSON.stringify({
+      name: doc.name,
+      content: doc.content,
+      type: doc.type || 'text/plain'
+    }));
+    e.dataTransfer.effectAllowed = 'copy';
+  };
+
+  const handleFileDragEnd = () => {
+    setDraggingDocId(null);
+  };
 
   const handleSelectFolder = async () => {
     try {
@@ -1348,15 +1797,47 @@ const DocumentUploader: React.FC<{
   const handleFiles = async (files: FileList) => {
     for (const file of Array.from(files)) {
       try {
-        const content = await new Promise<string>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = (e) => resolve(e.target?.result as string);
-          if (file.type.startsWith('text/')) {
+        let content: string;
+        
+        // Handle .docx files with mammoth
+        if (file.name.endsWith('.docx') || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+          const arrayBuffer = await file.arrayBuffer();
+          const result = await mammoth.extractRawText({ arrayBuffer });
+          content = result.value;
+          console.log(`Extracted ${content.length} characters from ${file.name}`);
+        }
+        // Handle .doc files (older Word format) - read as text attempt
+        else if (file.name.endsWith('.doc')) {
+          content = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(e.target?.result as string);
             reader.readAsText(file);
-          } else {
+          });
+        }
+        // Handle text files
+        else if (file.type.startsWith('text/') || 
+                 file.name.endsWith('.txt') || 
+                 file.name.endsWith('.md') ||
+                 file.name.endsWith('.json') ||
+                 file.name.endsWith('.csv')) {
+          content = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(e.target?.result as string);
+            reader.readAsText(file);
+          });
+        }
+        // Handle PDF - just note that we can't read it properly yet
+        else if (file.name.endsWith('.pdf')) {
+          content = `[PDF file: ${file.name} - PDF text extraction not yet supported. Consider converting to .docx or .txt]`;
+        }
+        // Other files - read as base64 but warn about size
+        else {
+          content = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(e.target?.result as string);
             reader.readAsDataURL(file);
-          }
-        });
+          });
+        }
 
         const newDocument: Document = {
           id: Math.random().toString(36).substr(2, 9),
@@ -1464,29 +1945,67 @@ const DocumentUploader: React.FC<{
       {/* File List Section */}
       {documents.length > 0 && (
         <FileViewerContainer>
+          <div style={{ padding: '8px 12px', borderBottom: '1px solid #E5E5E5', fontSize: '12px', color: '#666' }}>
+            📎 Uploaded Files ({documents.length})
+          </div>
           <FileList>
-            {documents.map(doc => (
-              <FileItem 
-                key={doc.id}
-                onClick={() => handleAddToChat(doc)}
-                title="Click to add to chat"
-              >
-                <FileIcon>
-                  {doc.name.endsWith('.tsx') 
-                    ? '📄'
-                    : doc.name.endsWith('.html')
-                      ? '🌐'
-                      : '📄'}
-                </FileIcon>
-                <FileName>{doc.name}</FileName>
-                <button
-                  onClick={(e) => handleRemoveDocument(doc.id, e)}
-                  title="Remove file"
+            {documents.map(doc => {
+              const isAttached = attachedFileNames.includes(doc.name);
+              return (
+                <FileItemWrapper 
+                  key={doc.id}
+                  isDragging={draggingDocId === doc.id}
+                  draggable={!isAttached}
+                  onDragStart={(e) => handleFileDragStart(e, doc)}
+                  onDragEnd={handleFileDragEnd}
                 >
-                  ×
-                </button>
-              </FileItem>
-            ))}
+                  <FileItem 
+                    isAttached={isAttached}
+                    onClick={() => !isAttached && handleAddToChat(doc)}
+                    title={isAttached ? "Already attached to chat" : "Drag to chat or click to add"}
+                    style={{ cursor: isAttached ? 'default' : 'grab' }}
+                  >
+                    <FileIcon>
+                      {doc.name.endsWith('.tsx') 
+                        ? '📄'
+                        : doc.name.endsWith('.html')
+                          ? '🌐'
+                          : doc.name.endsWith('.docx') || doc.name.endsWith('.doc')
+                            ? '📝'
+                            : doc.name.endsWith('.pdf')
+                              ? '📕'
+                              : '📄'}
+                    </FileIcon>
+                    <FileName style={{ flex: 1 }}>{doc.name}</FileName>
+                    {isAttached ? (
+                      <AttachedBadge 
+                        onClick={(e) => { 
+                          e.stopPropagation(); 
+                          onRemoveFromChat?.(doc.name); 
+                        }}
+                        title="Remove from chat (keeps file in uploads)"
+                      >
+                        ✓ Remove
+                      </AttachedBadge>
+                    ) : (
+                      <AddToChatButton 
+                        className="add-to-chat-btn"
+                        onClick={(e) => { e.stopPropagation(); handleAddToChat(doc); }}
+                      >
+                        + Add to Chat
+                      </AddToChatButton>
+                    )}
+                    <button
+                      className="delete-file-btn"
+                      onClick={(e) => handleRemoveDocument(doc.id, e)}
+                      title="Delete from uploads"
+                    >
+                      ×
+                    </button>
+                  </FileItem>
+                </FileItemWrapper>
+              );
+            })}
           </FileList>
         </FileViewerContainer>
       )}
@@ -1503,7 +2022,11 @@ const App: React.FC = () => {
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInputValue, setChatInputValue] = useState('');
-  const chatInterfaceRef = useRef<{ addFilesToMessage: (files: Array<{ name: string; content: string; type: string }>) => void }>(null);
+  const [attachedFileNames, setAttachedFileNames] = useState<string[]>([]);
+  const chatInterfaceRef = useRef<{ 
+    addFilesToMessage: (files: Array<{ name: string; content: string; type: string }>) => void;
+    removeFileByName: (fileName: string) => void;
+  }>(null);
 
   useEffect(() => {
     if (isPanelOpen) {
@@ -1588,7 +2111,15 @@ const App: React.FC = () => {
   const handleAddFilesToChat = (files: Array<{ name: string; content: string; type: string }>) => {
     if (chatInterfaceRef.current?.addFilesToMessage) {
       chatInterfaceRef.current.addFilesToMessage(files);
+      setAttachedFileNames(prev => [...prev, ...files.map(f => f.name)]);
       setIsPanelOpen(true);
+    }
+  };
+
+  const handleRemoveFileFromChat = (fileName: string) => {
+    if (chatInterfaceRef.current?.removeFileByName) {
+      chatInterfaceRef.current.removeFileByName(fileName);
+      setAttachedFileNames(prev => prev.filter(n => n !== fileName));
     }
   };
 
@@ -1618,7 +2149,11 @@ const App: React.FC = () => {
         </Header>
         <MainContent isPanelOpen={isPanelOpen} isSourcesOpen={isSourcesOpen}>
           <SourcesPanel isOpen={isSourcesOpen} width={leftPanelWidth} isResizing={isResizing}>
-            <DocumentUploader onAddToChat={handleAddFilesToChat} />
+            <DocumentUploader 
+              onAddToChat={handleAddFilesToChat} 
+              onRemoveFromChat={handleRemoveFileFromChat}
+              attachedFileNames={attachedFileNames} 
+            />
             {isSourcesOpen && (
               <ResizeHandle
                 style={{ right: 0 }}
@@ -1633,9 +2168,9 @@ const App: React.FC = () => {
             isSourcesOpen={isSourcesOpen}
             leftPanelWidth={leftPanelWidth}
           >
-            <EditorWrapper>
+            <MultiPageEditor>
               <TextEditor.Content />
-            </EditorWrapper>
+            </MultiPageEditor>
           </EditorContainer>
           <SidePanel isOpen={isPanelOpen} width={rightPanelWidth} isResizing={isResizing}>
             <ChatInterface 
@@ -1644,6 +2179,8 @@ const App: React.FC = () => {
               setMessages={setMessages}
               initialInputValue={chatInputValue}
               autoFocus={isPanelOpen}
+              onFileAttached={(fileName) => setAttachedFileNames(prev => [...prev, fileName])}
+              onFileRemoved={(fileName) => setAttachedFileNames(prev => prev.filter(n => n !== fileName))}
             />
             {isPanelOpen && (
               <ResizeHandle
