@@ -3578,6 +3578,19 @@ const EditorProvider: React.FC<{
   const versionIdRef = useRef(0);
   const lastSaveRef = useRef<string>('');
 
+  // Listen for new document event
+  useEffect(() => {
+    const handleNewDocument = () => {
+      setEditorState(EditorState.createEmpty(createDecorator()));
+      setSuggestion(null);
+      setVersions([]);
+      lastSaveRef.current = '';
+    };
+    
+    window.addEventListener('newDocument', handleNewDocument);
+    return () => window.removeEventListener('newDocument', handleNewDocument);
+  }, []);
+
   // Save version when content changes significantly (debounced)
   useEffect(() => {
     const currentText = editorState.getCurrentContent().getPlainText();

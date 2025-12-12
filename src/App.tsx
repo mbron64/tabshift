@@ -46,6 +46,26 @@ const HeaderTitle = styled.h1`
   flex-shrink: 0;
 `;
 
+const NewDocButton = styled.button`
+  padding: 3px 8px;
+  background: white;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  
+  &:hover {
+    background: #f0f0f0;
+  }
+`;
+
 const ResizeHandle = styled.div`
   width: 5px;
   height: 100%;
@@ -2581,6 +2601,20 @@ const App: React.FC = () => {
       <AppContainer>
         <Header>
           <HeaderTitle>TabShift</HeaderTitle>
+          <NewDocButton onClick={() => {
+            if (window.confirm('Start a new document? Any unsaved changes will be lost.')) {
+              window.dispatchEvent(new CustomEvent('newDocument'));
+            }
+          }}>
+            Create New
+          </NewDocButton>
+          <div style={{ 
+            width: '1px', 
+            height: '28px', 
+            backgroundColor: '#e0e0e0', 
+            margin: '0 4px',
+            flexShrink: 0
+          }} />
           <TextEditor.Toolbar 
             onTogglePanel={handleAIToggle}
             isPanelOpen={isPanelOpen}
