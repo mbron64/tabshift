@@ -90,8 +90,8 @@ Press **Tab** to accept intelligent suggestions that:
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-username/keystroke.git
-cd keystroke
+git clone https://github.com/mbron64/tabshift.git
+cd tabshift
 
 # Install dependencies
 npm install
@@ -186,6 +186,6 @@ MIT License - feel free to use this project for personal or commercial purposes.
 
 **Built with love and AI**
 
-[Report Bug](https://github.com/your-username/keystroke/issues) · [Request Feature](https://github.com/your-username/keystroke/issues)
+[Report Bug](https://github.com/mbron64/tabshift/issues) · [Request Feature](https://github.com/mbron64/tabshift/issues)
 
 </div>
